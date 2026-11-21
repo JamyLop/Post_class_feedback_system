@@ -187,6 +187,19 @@ def test_create_case_stores_family_feedback_in_student_profile(client, auth, db,
     assert detail.json()["student_profile"]["primary_needs"].startswith("希望获得数学")
 
 
+def test_case_detail_returns_class_education_stage(client, auth, db, seed_users):
+    class_id = _setup_high3(db, seed_users)
+    _, case_id = _create_cycle_and_case(client, auth, class_id, seed_users)
+    cls = db.get(Class, class_id)
+    cls.education_stage = "初中"
+    cls.grade = "初三"
+    db.commit()
+
+    response = client.get(f"/api/student-cases/{case_id}", headers=auth("admin"))
+    assert response.status_code == 200, response.text
+    assert response.json()["education_stage"] == "初中"
+
+
 def test_head_teacher_can_complete_student_profile_during_execution(
     client, auth, db, seed_users
 ):

@@ -417,13 +417,13 @@
               <section class="subject-section">
                 <div class="subject-section-heading"><div><el-icon><Calendar /></el-icon><h3>{{ selectedSubject === '德育' ? '养成计划' : '计划' }}</h3></div><span>{{ selectedSubject === '德育' ? '目标与日常优化安排' : '目标要求与具体行动安排' }}</span></div>
                 <el-form v-if="editingPlan" label-position="top" class="subject-edit-form plan-edit-form">
-                  <el-form-item :label="selectedSubject === '德育' ? '养成目标' : '奋斗目标'"><el-input v-model="planForm.struggle_goal" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" :placeholder="selectedSubject === '德育' ? '填写品行、习惯等阶段性养成目标' : '完整填写短期、中期和高考目标'" /></el-form-item>
-                  <el-form-item :label="selectedSubject === '德育' ? '规范要求' : '高考要求'"><el-input v-model="planForm.gaokao_requirement" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" :placeholder="selectedSubject === '德育' ? '填写学校/班级对行为规范的要求' : '完整填写该学科的高考要求'" /></el-form-item>
+                  <el-form-item :label="selectedSubject === '德育' ? '养成目标' : '奋斗目标'"><el-input v-model="planForm.struggle_goal" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" :placeholder="selectedSubject === '德育' ? '填写品行、习惯等阶段性养成目标' : `完整填写短期、中期和${entranceExam}目标`" /></el-form-item>
+                  <el-form-item :label="planRequirementLabel"><el-input v-model="planForm.gaokao_requirement" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" :placeholder="selectedSubject === '德育' ? '填写学校/班级对行为规范的要求' : `完整填写该学科的${planRequirementLabel}`" /></el-form-item>
                   <el-form-item :label="selectedSubject === '德育' ? '日常优化措施' : '具体强化'"><el-input v-model="planForm.reinforcement" type="textarea" :autosize="{ minRows: 3, maxRows: 14 }" :placeholder="selectedSubject === '德育' ? '记录家校协同、谈话、激励等优化措施及过程' : '完整填写具体强化措施'" /></el-form-item>
                 </el-form>
                 <dl v-else class="subject-fields plan-fields">
                   <div><dt>{{ selectedSubject === '德育' ? '养成目标' : '奋斗目标' }}</dt><dd>{{ (selectedPlan?.struggle_goal || subjectTargetText) || (selectedSubject === '德育' ? '尚未建立养成目标。' : '尚未建立该学科奋斗目标。') }}</dd></div>
-                  <div><dt>{{ selectedSubject === '德育' ? '规范要求' : '高考要求' }}</dt><dd>{{ (selectedPlan?.gaokao_requirement || '') || (selectedSubject === '德育' ? '尚未补充规范要求。' : '尚未补充高考要求。') }}</dd></div>
+                  <div><dt>{{ planRequirementLabel }}</dt><dd>{{ selectedPlan?.gaokao_requirement || `尚未补充${planRequirementLabel}。` }}</dd></div>
                   <div><dt>{{ selectedSubject === '德育' ? '日常优化' : '具体强化' }}</dt><dd>{{ (selectedPlan?.reinforcement || '') || (selectedSubject === '德育' ? '尚未记录日常优化措施。' : '尚未制定具体强化方案。') }}</dd></div>
                 </dl>
                 <div class="task-list-heading">
@@ -571,14 +571,13 @@
             <div v-else class="empty-panel"><h3>暂无月考成绩</h3><p>班主任可在“月考成绩”页面按班级批量录入，该生的历次月考将在此汇聚并展示趋势。</p></div>
           </div>
         </el-tab-pane>
-        <el-tab-pane label="月度评定" name="monthly">
-          <div class="weekly-section">
+        <el-tab-pane label="月度评定" name="monthly" lazy>
+          <MonthlyWritingStatus v-if="canQueryMonthlyWriting" :key="detail.id" :student="detail" />
+          <div v-else class="weekly-section">
             <div class="weekly-header">
               <div><strong>月度评定</strong><span>{{ monthlyRows.length }} 份</span></div>
               <div class="weekly-actions">
                 <el-button @click="loadMonthly">刷新</el-button>
-                <el-button v-if="auth.role === 'subject_teacher'" type="primary" plain @click="$router.push('/subject/monthly-reports')">去评价</el-button>
-                <el-button v-else-if="auth.role !== 'subject_teacher'" type="primary" plain @click="$router.push('/teacher/monthly-reports')">去管理</el-button>
               </div>
             </div>
             <el-table v-if="monthlyRows.length" :data="monthlyRows" style="margin-top:12px">
@@ -588,7 +587,6 @@
               <el-table-column label="学科评价" min-width="290">
                 <template #default="{ row }"><MonthlyReportEvaluations :report="row" @saved="updated => Object.assign(row, updated)" /></template>
               </el-table-column>
-              <el-table-column v-if="auth.role !== 'subject_teacher'" label="操作" width="120"><template #default="{ row }"><el-button link type="primary" @click="$router.push('/teacher/monthly-reports')">查看</el-button></template></el-table-column>
             </el-table>
             <div v-else class="empty-panel"><h3>暂无月度评定</h3><p>班主任可在“月度评定”页面按月手动填写学情、德育表现与改进建议。</p></div>
           </div>
@@ -671,6 +669,7 @@ import { assignSubjectPlan, checkinCaseTask, createCaseReview, createCaseTask, c
 import { listWeeklyScores } from '../../api/weeklyScores'
 import WeeklyScoreEvaluations from '../../components/WeeklyScoreEvaluations.vue'
 import MonthlyReportEvaluations from '../../components/MonthlyReportEvaluations.vue'
+import MonthlyWritingStatus from '../../components/MonthlyWritingStatus.vue'
 import SecureCheckinImage from '../../components/SecureCheckinImage.vue'
 import { listMonthlyReports } from '../../api/monthlyReports'
 import { useAuthStore } from '../../stores/auth'
@@ -678,6 +677,7 @@ import { useAuthStore } from '../../stores/auth'
 const route = useRoute()
 const auth = useAuthStore()
 const isFamily = computed(() => ['parent', 'student'].includes(auth.role))
+const canQueryMonthlyWriting = computed(() => ['admin', 'teacher', 'subject_teacher'].includes(auth.role))
 const loading = ref(false)
 const submitting = ref(false)
 const editingPlan = ref(false)
@@ -789,6 +789,16 @@ const subjectOptions = computed(() => {
   })
 })
 const selectedPlan = computed(() => detail.value?.subject_plans?.find((item) => item.subject === selectedSubject.value))
+const entranceExam = computed(() => {
+  const stage = detail.value?.education_stage
+  const grade = detail.value?.student_profile?.grade?.trim() || ''
+  const junior = stage ? stage === '初中' : /^(?:初[中一二三123]|[七八九789]年级)/.test(grade)
+  return junior ? '中考' : '高考'
+})
+const planRequirementLabel = computed(() => {
+  if (selectedSubject.value === '德育') return '规范要求'
+  return entranceExam.value === '中考' ? '中考目标' : '高考要求'
+})
 const availableSubjects = computed(() => subjectOrder.filter((item) => !subjectOptions.value.includes(item)))
 const canManageSubjectPlans = computed(() => detail.value?.can_manage && ['draft', 'revision_required', 'pending_review'].includes(detail.value?.status))
 const canEditPlan = computed(() => (canManageSubjectPlans.value || detail.value?.editable_subjects?.includes(selectedSubject.value)) && !editingProfile.value && !editingOverview.value && !editingTask.value)
@@ -1551,7 +1561,7 @@ async function loadWeekly() {
   }
 }
 async function loadMonthly() {
-  if (!detail.value) return
+  if (!detail.value || canQueryMonthlyWriting.value) return
   monthlyRows.value = await listMonthlyReports({ student_id: detail.value.student_id })
 }
 async function loadVersions() {

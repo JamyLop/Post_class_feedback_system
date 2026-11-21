@@ -1,11 +1,15 @@
 <template>
   <section class="writing-status" aria-label="月度评定填写状态查询">
     <div class="step-heading">
-      <el-button v-if="selectedStudent" @click="backToStudents">返回学生列表</el-button>
+      <el-button v-if="selectedStudent && !student" @click="backToStudents">返回学生列表</el-button>
       <h2>{{ selectedStudent ? `${selectedStudent.student_name} · 科目填写状态` : '学生填写进度' }}</h2>
-      <span>{{ selectedStudent ? '第二步：选择科目' : '第一步：选择学生' }}</span>
+      <span v-if="!student">{{ selectedStudent ? '第二步：选择科目' : '第一步：选择学生' }}</span>
     </div>
-    <div v-if="!selectedStudent" class="query-controls">
+    <div v-if="student" class="query-controls">
+      <el-date-picker v-model="month" aria-label="评定月份" type="month" value-format="YYYY-MM" :clearable="false" :disabled="opening || editing || monthEditing" @change="query" />
+      <el-button :loading="loading" :disabled="opening || editing || monthEditing" @click="query">刷新</el-button>
+    </div>
+    <div v-else-if="!selectedStudent" class="query-controls">
       <el-select v-model="classId" aria-label="班级" placeholder="全部班级" clearable @change="query">
         <el-option v-for="c in classes" :key="c.id" :label="c.name" :value="c.id" />
       </el-select>
@@ -18,7 +22,8 @@
       <el-input v-model="keyword" aria-label="搜索学生" placeholder="搜索学生，回车查询" clearable @keyup.enter="query" @clear="query" />
       <el-button :loading="loading" @click="query">查询</el-button>
     </div>
-    <p class="query-note">{{ selectedStudent ? `${selectedStudent.class_name} · ${selectedStudent.month_label}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : isAdmin ? '科目与该生入学评定一致。选择班级查看班级汇总，点击学生查看各科填写情况。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</p>
+    <p v-if="student" class="query-note">{{ student.class_name || '未分班' }}</p>
+    <p v-else class="query-note">{{ selectedStudent ? `${selectedStudent.class_name} · ${selectedStudent.month_label}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : isAdmin ? '科目与该生入学评定一致。选择班级查看班级汇总，点击学生查看各科填写情况。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-button v-if="error" @click="load">重新加载</el-button>
     <template v-else>
@@ -30,7 +35,7 @@
         <el-table-column label="已填 / 应填" width="120"><template #default="{ row }">{{ row.written }} / {{ row.total }}</template></el-table-column>
         <el-table-column label="操作" width="130"><template #default="{ row }"><el-button link type="primary" :disabled="loading" @click="selectStudent(row)">查看科目</el-button></template></el-table-column>
       </el-table>
-      <el-table v-else v-loading="loading" :data="result.items" empty-text="尚未建立入学评定科目，请先补充入学评定">
+      <el-table v-else v-loading="loading" :data="result.items" :empty-text="student ? '当前月份没有可查看的科目评定' : '尚未建立入学评定科目，请先补充入学评定'">
         <el-table-column prop="subject" label="科目" min-width="130" />
         <el-table-column label="负责老师" min-width="130"><template #default="{ row }">{{ row.teacher_name }}{{ row.assignment_required ? '（待关联账号）' : '' }}</template></el-table-column>
         <el-table-column label="填写状态" width="110"><template #default="{ row }"><el-tag :type="row.writing_status === 'written' ? 'success' : 'warning'">{{ row.writing_status === 'written' ? '已填写' : '未填写' }}</el-tag></template></el-table-column>
@@ -62,7 +67,11 @@ import { completeReview } from '../utils/monthlyReview'
 import { useAuthStore } from '../stores/auth'
 import { changeMonthlyReportMonth, createMonthlyReport, getMonthlyReport, listMonthlyReports, listMonthlyWritingStatus, saveMonthlyEvaluation, updateMonthlyReport } from '../api/monthlyReports'
 
-const props = defineProps({ classes: { type: Array, default: () => [] }, scope: { type: String, default: 'teaching' } })
+const props = defineProps({
+  classes: { type: Array, default: () => [] },
+  scope: { type: String, default: 'teaching' },
+  student: { type: Object, default: null },
+})
 const emit = defineEmits(['saved'])
 const now = new Date()
 const month = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
@@ -71,7 +80,8 @@ const status = ref('')
 const keyword = ref('')
 const page = ref(1)
 const result = ref({ total: 0, written: 0, unwritten: 0, filtered_total: 0, items: [], students: [], student_total: 0 })
-const selectedStudent = ref(null)
+const studentSelection = ref(null)
+const selectedStudent = computed(() => props.student || studentSelection.value)
 const studentPage = ref(1)
 const pageTotal = computed(() => selectedStudent.value ? result.value.filtered_total : result.value.student_total)
 const error = ref('')
@@ -96,12 +106,12 @@ async function load() {
       if (page.value > lastPage) { page.value = lastPage; return load() }
     }
   } catch {
-    if (id === requestId) error.value = '填写状态加载失败，请点击查询重试'
+    if (id === requestId) error.value = '填写状态加载失败，请重试'
   } finally { if (id === requestId) loading.value = false }
 }
 function query() { page.value = 1; load() }
-function selectStudent(row) { studentPage.value = page.value; selectedStudent.value = row; page.value = 1; load() }
-function backToStudents() { selectedStudent.value = null; page.value = studentPage.value; load() }
+function selectStudent(row) { studentPage.value = page.value; studentSelection.value = row; page.value = 1; load() }
+function backToStudents() { studentSelection.value = null; page.value = studentPage.value; load() }
 async function openEditor(row) {
   opening.value = true
   try {

@@ -318,6 +318,7 @@ class GuardianAccountOut(BaseModel):
 
 
 class StudentCaseDetail(StudentCaseOut):
+    education_stage: str | None = None
     viewer_role: str = ""
     can_manage: bool = False
     editable_subjects: list[str] = []

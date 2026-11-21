@@ -240,6 +240,7 @@ def _detail(db: Session, case: StudentCase, user: User) -> dict:
     # 学科方案按所带学科过滤；只有明确分配给本人的科目可以直接填写。
     result = {
         **_case_out(db, case),
+        "education_stage": cls.education_stage if cls else None,
         "viewer_role": user.role,
         "can_manage": (user.role == ROLE_TEACHER and is_head_teacher(db, case.class_id, user.id))
         or can_consultant_manage(db, case, user),
