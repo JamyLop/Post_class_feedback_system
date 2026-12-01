@@ -13,6 +13,7 @@ from sqlalchemy import and_, or_
 
 from app.auth.deps import get_current_user, require_roles
 from app.core.database import get_db
+from app.services.family_access import record_family_access, record_family_list
 from app.services.supervision_scope import can_supervise_class, supervised_class_ids
 from app.services.class_transfer_service import (
     historical_roster, frozen_report_context, can_read_transferred_history, current_head_student_ids,
@@ -363,7 +364,10 @@ def list_reports(
     if status:
         q = q.filter(MonthlyReport.status == status)
     rows = q.order_by(MonthlyReport.month_label.desc(), MonthlyReport.created_at.desc()).offset(offset).limit(limit).all()
-    return [_enrich(r, db, user) for r in rows]
+    result = [_enrich(r, db, user) for r in rows]
+    content = f"{rows[0].month_label} 月度评定" if month_label and rows else "月度评定列表"
+    record_family_list(db, user, result, offset, content)
+    return result
 
 @router.get("/writing-status", response_model=MonthlyWritingStatusOut)
 def writing_status(
@@ -510,7 +514,10 @@ def writing_status(
 @router.get("/{report_id}", response_model=MonthlyReportOut)
 def get_report(report_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     r = _report_access(db, report_id, user)
-    return _enrich(r, db, user)
+    result = _enrich(r, db, user)
+    record_family_access(db, user, "view", f"{r.month_label} 月度评定 #{r.id}",
+                         student_id=r.student_id, student_name=result["student_name"])
+    return result
 
 @router.put("/{report_id}/month", response_model=MonthlyReportOut)
 def change_report_month(

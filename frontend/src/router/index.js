@@ -18,6 +18,7 @@ const routes = [
       { path: 'monthly-exam-scores', component: () => import('../views/teacher/WeeklyScores.vue') },
       { path: 'dashboard', component: () => import('../views/admin/Dashboard.vue') },
       { path: 'users', component: () => import('../views/admin/Users.vue') },
+      { path: 'family-access-logs', component: () => import('../views/admin/FamilyAccessLogs.vue') },
       { path: 'invite-codes', component: () => import('../views/admin/InviteCodes.vue') },
       { path: 'guardian-links', redirect: '/admin/consultant-links' },
       { path: 'consultant-links', component: () => import('../views/admin/ConsultantLinks.vue') },

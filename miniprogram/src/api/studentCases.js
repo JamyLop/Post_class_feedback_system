@@ -98,6 +98,7 @@ export const createSubjectSuggestion = (caseId, data) => http.post(`/student-cas
 
 // ---- 管理员 ----
 export const getAdminStats = () => http.get('/admin/stats')
+export const listFamilyAccessLogs = (params) => http.get('/admin/family-access-logs', params)
 export const listInviteCodes = (params = {}) => http.get('/admin/invite-codes', params)
 export const createInviteCode = (data) => http.post('/admin/invite-codes', data)
 export const disableInviteCode = (id) => http.post(`/admin/invite-codes/${id}/disable`)

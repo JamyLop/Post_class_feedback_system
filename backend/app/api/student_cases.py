@@ -69,6 +69,7 @@ from app.schemas.student_case import (
     TaskCheckinCreate,
     TaskCheckinOut,
 )
+from app.services.family_access import record_family_access
 from app.services.student_case_service import (
     PARENT_VISIBLE_STATUSES,
     family_student_ids,
@@ -337,7 +338,9 @@ def my_case(
     )
     if case is None:
         raise HTTPException(status_code=404, detail="暂无可查看档案")
-    return _detail(db, case, user)
+    result = StudentCaseDetail.model_validate(_detail(db, case, user))
+    record_family_access(db, user, "view", f"学生档案 #{case.id} · 第{case.version}版")
+    return result
 
 
 @router.get("/children", response_model=list[StudentCaseOut])
@@ -353,7 +356,9 @@ def family_cases(
     )
     if cycle_id is not None:
         query = query.filter(StudentCase.cycle_id == cycle_id)
-    return [_case_out(db, case) for case in query.order_by(StudentCase.updated_at.desc()).all()]
+    result = [_case_out(db, case) for case in query.order_by(StudentCase.updated_at.desc()).all()]
+    record_family_access(db, user, "view", "学生档案目录")
+    return result
 
 
 @router.get("/progress", response_model=CaseProgressOut)
@@ -648,6 +653,12 @@ def get_student_case(
     from app.services.subject_plan_display import serialize_subject_plans
 
     detail["subject_plans"] = serialize_subject_plans(db, case, detail["subject_plans"])
+    if user.role in (ROLE_PARENT, ROLE_STUDENT):
+        # 提交访问流水会过期 ORM 实例；先保留已脱敏、已补齐附件链接的响应。
+        result = StudentCaseDetail.model_validate(detail)
+        record_family_access(db, user, "view", f"学生档案 #{case.id} · 第{case.version}版",
+                             student_id=case.student_id, student_name=result.student_name)
+        return result
     return detail
 
 
@@ -685,6 +696,8 @@ def export_student_case(
         teacher_names=teacher_names,
     )
     audit(db, user.id, "case.export", "student_case", case.id, case.id, {"version": case.version, "status": case.status})
+    record_family_access(db, user, "view", f"导出学生档案 #{case.id} · 第{case.version}版",
+                         student_id=case.student_id, student_name=detail["student_name"], commit=False)
     db.commit()
     filename = f"{student.name if student else case.student_id}_一生一案_V{case.version}_全铺满封面_{datetime.now(timezone.utc).strftime('%Y%m%d')}.docx"
     return StreamingResponse(
@@ -848,7 +861,7 @@ def list_case_versions(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    require_case_access(db, case_id, user)
+    case = require_case_access(db, case_id, user)
     versions = db.query(CaseVersion).filter_by(student_case_id=case_id).order_by(CaseVersion.version.desc()).all()
     if user.role not in (ROLE_PARENT, ROLE_STUDENT):
         return versions
@@ -867,6 +880,10 @@ def list_case_versions(
             **{column.name: getattr(version, column.name) for column in CaseVersion.__table__.columns},
             "snapshot": snapshot,
         })
+    if result:
+        student = db.get(User, case.student_id)
+        record_family_access(db, user, "view", f"生涯学案 · 档案 #{case.id}",
+                             student_id=case.student_id, student_name=student.name if student else None)
     return result
 
 

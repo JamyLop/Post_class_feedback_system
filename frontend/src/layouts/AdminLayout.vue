@@ -40,6 +40,10 @@
             <el-icon><User /></el-icon>
             <span>用户管理</span>
           </el-menu-item>
+          <el-menu-item index="/admin/family-access-logs">
+            <el-icon><Document /></el-icon>
+            <span>家长登录日志</span>
+          </el-menu-item>
           <el-menu-item index="/admin/invite-codes">
             <el-icon><Key /></el-icon>
             <span>邀请码</span>
@@ -88,7 +92,7 @@
 </template>
 
 <script setup>
-import { Calendar, Compass, DataBoard, Files, Key, Link, TrendCharts, User, Clock } from '@element-plus/icons-vue'
+import { Calendar, Compass, DataBoard, Document, Files, Key, Link, TrendCharts, User, Clock } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 

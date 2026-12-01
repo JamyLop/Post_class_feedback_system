@@ -26,6 +26,10 @@
           <view class="nav-copy"><text class="nav-title">用户管理</text><text class="nav-desc">查看、创建与禁用用户</text></view>
           <text class="nav-arrow" aria-hidden="true">›</text>
         </button>
+        <button class="nav-row" hover-class="nav-row-active" @click="goFamilyLogs">
+          <view class="nav-copy"><text class="nav-title">家长登录日志</text><text class="nav-desc">查询家长端登录时间与查阅内容</text></view>
+          <text class="nav-arrow" aria-hidden="true">›</text>
+        </button>
         <button class="nav-row" hover-class="nav-row-active" @click="goInviteCodes">
           <view class="nav-copy"><text class="nav-title">邀请码</text><text class="nav-desc">生成与停用注册邀请码</text></view>
           <text class="nav-arrow" aria-hidden="true">›</text>
@@ -90,6 +94,7 @@ async function load() {
 }
 
 function goUsers() { uni.navigateTo({ url: '/subTeacher/adminUsers/index' }) }
+function goFamilyLogs() { uni.navigateTo({ url: '/subTeacher/familyAccessLogs/index' }) }
 function goInviteCodes() { uni.navigateTo({ url: '/subTeacher/adminUsers/index?tab=invite' }) }
 function goConsultantLinks() { uni.navigateTo({ url: '/subTeacher/consultantLinks/index' }) }
 function goSubjectLinks() { uni.navigateTo({ url: '/subTeacher/subjectLinks/index' }) }

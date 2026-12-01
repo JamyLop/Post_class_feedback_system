@@ -4,6 +4,25 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class FamilyAccessLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    actor_id: int
+    actor_name: str
+    actor_role: str
+    student_id: int | None
+    student_name: str | None
+    event: str
+    content: str
+    created_at: datetime
+
+
+class FamilyAccessPage(BaseModel):
+    total: int
+    items: list[FamilyAccessLogOut]
+
+
 class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=6, max_length=128)

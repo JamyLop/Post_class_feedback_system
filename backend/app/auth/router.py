@@ -25,6 +25,7 @@ from app.schemas.admin import RegisterRequest
 from app.schemas.auth import LoginRequest, LoginResponse, UserOut
 from app.schemas.wx_auth import ChildBrief, WxBindRequest, WxLoginRequest
 from app.services import captcha_service
+from app.services.family_access import record_family_access
 from app.services.student_case_service import family_student_ids
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -139,6 +140,8 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
     if user.status != "active":
         raise HTTPException(status_code=403, detail="账号已被禁用")
     token = create_access_token(user.id, user.role, miniprogram=body.client == "miniprogram")
+    content = "小程序账号密码登录" if body.client == "miniprogram" else "网页账号密码登录"
+    record_family_access(db, user, "login", content)
     return LoginResponse(access_token=token, user=UserOut.model_validate(user))
 
 
@@ -178,6 +181,7 @@ async def wx_login(body: WxLoginRequest, db: Session = Depends(get_db)):
         if user is None or user.status != "active":
             raise HTTPException(status_code=403, detail="账号已被禁用")
         identity.last_login_at = datetime.now(timezone.utc)
+        record_family_access(db, user, "login", "微信登录", commit=False)
         db.commit()
         token = create_access_token(user.id, user.role, miniprogram=True)
         # 审计：微信登录成功
@@ -284,6 +288,7 @@ def wx_bind(body: WxBindRequest, db: Session = Depends(get_db)):
         last_login_at=datetime.now(timezone.utc),
     )
     db.add(identity)
+    record_family_access(db, user, "login", "微信绑定并登录", commit=False)
     try:
         db.flush()
     except Exception as exc:  # noqa: BLE001

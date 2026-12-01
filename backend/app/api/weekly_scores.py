@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.deps import get_current_user, require_roles
 from app.core.database import get_db
+from app.services.family_access import record_family_list
 from app.services.supervision_scope import supervised_class_ids
 from app.core.pagination import MAX_LIMIT
 from app.models.class_ import Class, ClassStudent, ClassTeacher, StudentConsultant, StudentGuardian
@@ -155,7 +156,9 @@ def list_scores(
     if end_date:
         q = q.filter(WeeklyTestScore.exam_date <= end_date)
     rows = q.order_by(WeeklyTestScore.exam_month.desc(), WeeklyTestScore.exam_date.desc(), WeeklyTestScore.id.desc()).offset(offset).limit(limit).all()
-    return [_enrich(r, db, user) for r in rows]
+    result = [_enrich(r, db, user) for r in rows]
+    record_family_list(db, user, result, offset, "月考成绩列表")
+    return result
 
 
 @router.get("/entry-options", response_model=list[MonthlyExamEntryScope])

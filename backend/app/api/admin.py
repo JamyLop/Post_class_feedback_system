@@ -2,14 +2,19 @@
 
 import secrets
 import string
+from datetime import date, datetime, time
+from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.deps import require_roles
 from app.core.database import get_db
 from app.core.pagination import MAX_LIMIT
+from app.models.family_access import FamilyAccessLog
 from app.models.class_ import Class, ClassTeacher, StudentGuardian, StudentConsultant
 from app.models.invite import (
     INVITE_STATUS_ACTIVE,
@@ -30,6 +35,7 @@ from app.models.user import (
 
 from app.schemas.admin import (
     AdminStats,
+    FamilyAccessPage,
     ClassTeacherLinkCreate,
     ClassTeacherLinkAdjustment,
     ClassTeacherLinkAdjustmentOut,
@@ -47,6 +53,36 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 _admin_only = require_roles([ROLE_ADMIN])
 
 _CODE_CHARS = string.ascii_uppercase + string.digits
+
+
+@router.get("/family-access-logs", response_model=FamilyAccessPage)
+def family_access_logs(
+    keyword: str = Query(default="", max_length=64),
+    event: Literal["login", "view"] | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    admin: User = Depends(_admin_only),
+):
+    query = db.query(FamilyAccessLog)
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(status_code=422, detail="开始日期不能晚于结束日期")
+    beijing = ZoneInfo("Asia/Shanghai")
+    if start_date:
+        query = query.filter(FamilyAccessLog.created_at >= datetime.combine(start_date, time.min, beijing))
+    if end_date:
+        query = query.filter(FamilyAccessLog.created_at <= datetime.combine(end_date, time.max, beijing))
+    if keyword.strip():
+        name = keyword.strip()
+        query = query.filter(or_(FamilyAccessLog.actor_name.contains(name, autoescape=True),
+                                 FamilyAccessLog.student_name.contains(name, autoescape=True)))
+    if event:
+        query = query.filter_by(event=event)
+    total = query.count()
+    items = query.order_by(FamilyAccessLog.created_at.desc(), FamilyAccessLog.id.desc()).offset(offset).limit(limit).all()
+    return {"total": total, "items": items}
 
 
 def _generate_code(length: int = 8) -> str:
