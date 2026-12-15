@@ -5,6 +5,8 @@
 
 import os
 
+os.environ["MONTHLY_SMS_ENABLED"] = "false"
+
 os.environ["DATABASE_URL"] = (
     "postgresql+psycopg://pfs:pfs@localhost:5432/pfs?options=-csearch_path%3Dtests"
 )

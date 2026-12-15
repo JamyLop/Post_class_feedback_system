@@ -1,6 +1,8 @@
 import http from './index'
 
 export const getAdminStats = () => http.get('/admin/stats')
+export const getMonthlySchedule = month => http.get(`/admin/monthly-sms/${month}`)
+export const saveMonthlySchedule = (month, start_date) => http.put(`/admin/monthly-sms/${month}`, { start_date })
 export const listFamilyAccessLogs = (params) => http.get('/admin/family-access-logs', { params })
 
 export const listInviteCodes = (role = '') =>

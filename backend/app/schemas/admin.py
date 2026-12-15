@@ -1,7 +1,11 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class MonthlySmsScheduleIn(BaseModel):
+    start_date: date
 
 
 class FamilyAccessLogOut(BaseModel):

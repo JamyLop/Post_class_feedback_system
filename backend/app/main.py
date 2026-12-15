@@ -1,6 +1,7 @@
 """FastAPI 应用入口：注册中间件与全部路由。"""
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import logging
 import time
 
@@ -26,6 +27,7 @@ from app.core.config import settings
 from app.core.database import engine
 from app.core.logging_config import configure_logging
 from app.core.rate_limit import rate_limit_middleware
+from app.tasks.monthly_sms import run_scheduler
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -33,7 +35,14 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
+    task = asyncio.create_task(run_scheduler()) if settings.monthly_sms_enabled else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)

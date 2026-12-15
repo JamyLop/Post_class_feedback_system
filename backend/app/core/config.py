@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import List
 
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     wx_appid: str = ""
     wx_secret: str = ""
     wx_mock: bool = False
+
+    monthly_sms_enabled: bool = False
+    monthly_sms_access_key_id: SecretStr = SecretStr("")
+    monthly_sms_access_key_secret: SecretStr = SecretStr("")
+    monthly_sms_sign_name: str = ""
+    monthly_sms_start_template: str = ""
+    monthly_sms_daily_template: str = ""
+    monthly_sms_summary_template: str = ""
+    monthly_sms_principal_id: int = 0
 
     @field_validator("cors_origins", mode="before")
     @classmethod

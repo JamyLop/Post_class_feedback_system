@@ -12,6 +12,7 @@ PyJWT==2.10.1
 httpx==0.28.1
 minio==7.2.20
 oss2==2.19.1
+alibabacloud-dysmsapi20170525==5.1.0
 python-multipart==0.0.20
 pillow==12.3.0
 python-docx==1.2.0

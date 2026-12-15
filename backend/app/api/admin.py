@@ -15,6 +15,8 @@ from app.auth.deps import require_roles
 from app.core.database import get_db
 from app.core.pagination import MAX_LIMIT
 from app.models.family_access import FamilyAccessLog
+from app.models.monthly_sms import MonthlySmsSchedule
+from app.services.monthly_sms_schedule import lock_month, schedule_info
 from app.models.class_ import Class, ClassTeacher, StudentGuardian, StudentConsultant
 from app.models.invite import (
     INVITE_STATUS_ACTIVE,
@@ -35,6 +37,7 @@ from app.models.user import (
 
 from app.schemas.admin import (
     AdminStats,
+    MonthlySmsScheduleIn,
     FamilyAccessPage,
     ClassTeacherLinkCreate,
     ClassTeacherLinkAdjustment,
@@ -53,6 +56,38 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 _admin_only = require_roles([ROLE_ADMIN])
 
 _CODE_CHARS = string.ascii_uppercase + string.digits
+
+
+def _schedule_month(month: str):
+    try:
+        value = date.fromisoformat(month + "-01")
+        if not 2000 <= value.year <= 9998:
+            raise ValueError
+        return value
+    except ValueError:
+        raise HTTPException(400, "请选择有效的提醒月份")
+
+
+@router.get("/monthly-sms/{month}")
+def get_monthly_schedule(month: str, db: Session = Depends(get_db), user: User = Depends(_admin_only)):
+    return schedule_info(db, _schedule_month(month))
+
+
+@router.put("/monthly-sms/{month}")
+def set_monthly_schedule(month: str, body: MonthlySmsScheduleIn, db: Session = Depends(get_db),
+                         user: User = Depends(_admin_only)):
+    key = _schedule_month(month)
+    if body.start_date.replace(day=1) != key:
+        raise HTTPException(400, "开始日期须在所选提醒月份内")
+    lock_month(db, key)
+    info = schedule_info(db, key)
+    if info["locked"]:
+        raise HTTPException(409, "该月已发送提醒或已过可设置时间")
+    if body.start_date < info["earliest"]:
+        raise HTTPException(400, "请选择北京时间上午 9 点尚未到达的日期")
+    db.merge(MonthlySmsSchedule(month=key, start_date=body.start_date, updated_by=user.id))
+    db.commit()
+    return schedule_info(db, key)
 
 
 @router.get("/family-access-logs", response_model=FamilyAccessPage)
