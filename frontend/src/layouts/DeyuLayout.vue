@@ -28,6 +28,10 @@
             <el-icon><TrendCharts /></el-icon>
             <span>积分周月报</span>
           </el-menu-item>
+          <el-menu-item index="/deyu/monthly-reports" title="月度评定（查阅）">
+            <el-icon><Notebook /></el-icon>
+            <span>月度评定（查阅）</span>
+          </el-menu-item>
           <el-menu-item index="/deyu/monthly-exam-scores">
             <el-icon><DataAnalysis /></el-icon>
             <span>月考成绩（查阅）</span>
@@ -78,7 +82,7 @@
 </template>
 
 <script setup>
-import { Calendar, Check, DataAnalysis, Files, School, TrendCharts } from '@element-plus/icons-vue'
+import { Calendar, Check, DataAnalysis, Files, Notebook, School, TrendCharts } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 

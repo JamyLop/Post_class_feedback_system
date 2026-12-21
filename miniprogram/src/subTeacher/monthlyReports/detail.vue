@@ -87,9 +87,9 @@ function formatTime(t) {
 }
 
 onLoad((options) => {
-  readOnly.value = options.readonly === '1'
+  readOnly.value = auth.role === 'deyu_director' || options.readonly === '1'
   if (!auth.isLoggedIn) { uni.reLaunch({ url: '/pages/login/index' }); return }
-  if (!['teacher', 'admin', 'subject_teacher'].includes(auth.role)) {
+  if (!['teacher', 'admin', 'subject_teacher', 'deyu_director'].includes(auth.role)) {
     uni.showToast({ title: '当前角色无权限', icon: 'none' })
     uni.reLaunch({ url: '/pages/index/index' })
     return

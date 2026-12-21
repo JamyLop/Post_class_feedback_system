@@ -11,7 +11,8 @@
       <view class="field"><text>填写状态</text><picker :range="statusNames" :value="statusIndex" @change="changeStatus"><view class="picker">{{ statusNames[statusIndex] }} ▾</view></picker></view>
     </view>
     <view v-if="!selectedStudent" class="search"><input v-model="keyword" placeholder="搜索学生" confirm-type="search" @confirm="query" /><button size="mini" :disabled="loading" @click="query">查询</button></view>
-    <text class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</text>
+    <text v-if="auth.role === 'deyu_director'" class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，已填写的评定可查看原文。` : '可按班级、月份和填写状态筛选全校学生。点击学生查看各科负责老师和评定内容。' }}</text>
+    <text v-else class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</text>
     <text v-if="fixedMonth && period" class="note">{{ classPeriodHint(period, selectedStudent?.class_id || classes[classIndex - 1]?.id) }}</text>
     <view v-if="error" class="message"><text>填写状态加载失败</text><button size="mini" @click="load">重试</button></view>
     <template v-else>
@@ -47,10 +48,14 @@ import { computed, onMounted, ref } from 'vue'
 import { classPeriodHint, getWritingPeriod, listMonthlyWritingStatus } from '../api/monthlyReports'
 import { useAuthStore } from '../stores/auth'
 const auth = useAuthStore()
-const props = defineProps({ classes: { type: Array, default: () => [] }, scope: { type: String, default: 'teaching' } })
+const props = defineProps({
+  classes: { type: Array, default: () => [] },
+  scope: { type: String, default: 'teaching' },
+  initialMonth: { type: String, default: '' },
+})
 const classIndex = ref(0)
 const classNames = computed(() => ['全部班级', ...props.classes.map(c => c.name)])
-const month = ref('')
+const month = ref(props.initialMonth)
 const period = ref(null)
 const fixedMonth = computed(() => props.scope === 'teaching' && auth.user?.role !== 'admin')
 
@@ -101,7 +106,7 @@ function changeMonth(e) { month.value = e.detail.value; query() }
 function changeStatus(e) { statusIndex.value = Number(e.detail.value); query() }
 function turnPage(delta) { page.value += delta; load() }
 function openRow(row) {
-  if (row.can_edit === false) {
+  if (props.scope === 'supervision' || row.can_edit === false) {
     if (row.report_id && row.writing_status === 'written') uni.navigateTo({ url: `/subTeacher/monthlyReports/detail?id=${row.report_id}${props.scope === 'supervision' ? '&readonly=1' : ''}` })
     return
   }
@@ -120,8 +125,8 @@ onMounted(load)
 .field { flex: 1; min-width: 180rpx; font-size: 24rpx; color: var(--mp-body, #445269); }
 .picker { margin-top: 8rpx; padding: 16rpx 12rpx; border: 1rpx solid var(--mp-line); border-radius: 8rpx; color: var(--mp-ink); }
 .search { display: flex; align-items: center; gap: 16rpx; }
-.search input { min-width: 0; flex: 1; padding: 16rpx; border: 1rpx solid var(--mp-line); border-radius: 8rpx; font-size: 26rpx; }
-.search button { flex: none; margin: 0; }
+.search input { min-width: 0; flex: 1; height: 80rpx; padding: 0 16rpx; border: 1rpx solid var(--mp-line); border-radius: 8rpx; font-size: 26rpx; }
+.search button { flex: none; margin: 0; height: 80rpx; display: flex; align-items: center; background: var(--mp-primary); color: #fff; }
 .note, .meta { display: block; color: var(--mp-body, #445269); font-size: 24rpx; line-height: 1.6; }
 .counts { color: var(--mp-ink); font-size: 26rpx; }
 .message { display: block; text-align: center; padding: 24rpx 0; font-size: 26rpx; color: var(--mp-body, #445269); }
@@ -131,7 +136,7 @@ onMounted(load)
 .name { font-size: 28rpx; font-weight: 600; color: var(--mp-ink); overflow-wrap: anywhere; }
 .tag { flex: none; white-space: nowrap; font-size: 24rpx; color: #865c1e; background: #fbf1df; border-radius: 6rpx; padding: 4rpx 12rpx; }
 .tag.written { color: #286349; background: #eaf3ee; }
-.write-button { flex: none; width: 156rpx; margin: 0; padding: 0 12rpx; white-space: nowrap; font-size: 24rpx; color: var(--mp-primary); background: #fff; }
+.write-button { flex: none; width: 156rpx; min-height: 72rpx; display: flex; align-items: center; justify-content: center; margin: 0; padding: 0 12rpx; white-space: nowrap; font-size: 24rpx; color: var(--mp-primary); background: #fff; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; font-size: 24rpx; }
 .pagination button { margin: 0; }
 </style>

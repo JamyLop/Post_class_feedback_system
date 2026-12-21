@@ -137,6 +137,9 @@ def test_atomic_handover_and_replay(client, auth, db, seed_users, transfer_roste
     assert client.get("/api/student-cases/subject-plan-reminders", headers=old).json()["total"] == 0
     assert client.get(f"/api/student-cases/{r['cases'][0]}", headers=auth("new_subject")).status_code == 200
     assert client.get(f"/api/monthly-reports/{r['reports'][0]}", headers=auth("teacher2")).status_code == 200
+    original = client.get(f"/api/monthly-reports/{r['reports'][0]}", headers=auth("deyu1"))
+    assert original.status_code == 200 and original.json()["evaluations"][0]["content"] == "原数学老师的评定"
+    assert not any(original.json()[key] for key in ("can_manage", "can_publish", "can_evaluate"))
     assert client.get(f"/api/monthly-reports/{r['reports'][0]}", headers=auth("parent1")).status_code == 200
     history = client.get(API, headers=headers).json()
     assert history["total"] == 1 and history["items"][0]["reason"] == "年级重新分班"

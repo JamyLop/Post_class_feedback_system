@@ -98,6 +98,40 @@ def test_supervisor_stage_scope_and_read_only(client, auth, db, supervision_data
     assert db.query(ClassTeacher).filter_by(teacher_id=data["manager"]).count() == 1
 
 
+def test_deyu_monthly_supervision_is_school_wide_and_read_only(client, auth, db, supervision_data):
+    data = supervision_data
+    db.get(MonthlyReport, data["reports"][1]).final_content = ""
+    db.commit()
+    headers = auth("deyu1")
+    base = "/api/monthly-reports"
+    url = base + "/writing-status"
+    params = {"scope": "supervision", "month_label": "2026-10"}
+    summary = client.get(url, headers=headers, params={**params, "view": "students"}).json()
+    assert {s["class_id"] for s in summary["students"]} == set(data["classes"])
+    assert (summary["total"], summary["written"], summary["unwritten"]) == (4, 3, 1)
+    missing = client.get(url, headers=headers, params={**params, "view": "students", "writing_status": "unwritten"}).json()
+    student, = missing["students"]
+    assert (student["class_id"], student["written"], student["unwritten"]) == (data["classes"][1], 1, 1)
+    details = client.get(url, headers=headers, params={
+        **params, "class_id": student["class_id"], "student_id": student["student_id"],
+    }).json()
+    assert {r["subject"]: r["writing_status"] for r in details["items"]} == {"德育": "unwritten", "数学": "written"}
+    assert all(not r["can_edit"] and r["teacher_name"] for r in details["items"])
+    report_url = f"{base}/{data['reports'][1]}"
+    report = client.get(report_url, headers=headers).json()
+    assert report["evaluations"][0]["content"] == "学科已填写"
+    assert not any(report[k] for k in ("can_evaluate", "can_manage", "can_publish"))
+    for method, path, payload in [
+        ("put", report_url, {"final_content": "代填"}),
+        ("put", report_url + "/evaluation", {"content": "代填"}),
+        ("post", report_url + "/publish", {}),
+        ("delete", report_url, None),
+    ]:
+        assert client.request(method, path, headers=headers, json=payload).status_code == 403
+    for username in ("stage-regular", "teacher1", "parent1", "student1"):
+        assert client.get(url, headers=auth(username), params=params).status_code == 403
+
+
 @pytest.mark.parametrize("stage", ["初中", "高中"])
 def test_supervisor_teaching_progress_only_counts_own_subjects(client, auth, db, supervision_data, stage, open_monthly_period):
     open_monthly_period(11)

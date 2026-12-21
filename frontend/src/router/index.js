@@ -34,6 +34,7 @@ const routes = [
     children: [
       { path: '', redirect: '/deyu/cases' },
       { path: 'cases', component: () => import('../views/deyu/DeyuCases.vue') },
+      { path: 'monthly-reports', component: () => import('../views/deyu/MonthlyReports.vue') },
       { path: 'monthly-exam-scores', component: () => import('../views/teacher/WeeklyScores.vue') },
       { path: 'cases/:id', component: () => import('../views/teacher/StudentCaseDetail.vue') },
       { path: 'timetable', component: () => import('../views/timetable/Timetable.vue') },

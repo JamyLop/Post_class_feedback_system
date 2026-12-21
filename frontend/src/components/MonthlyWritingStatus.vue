@@ -25,6 +25,7 @@
     </div>
     <p v-if="fixedMonth && period" class="query-note">{{ classPeriodHint(period, selectedStudent?.class_id || classId) }}</p>
     <p v-if="student" class="query-note">{{ student.class_name || '未分班' }}</p>
+    <p v-else-if="isDeyu" class="query-note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，已填写的评定可查看原文。` : '可按班级、月份和填写状态筛选全校学生。点击学生查看各科负责老师和评定内容。' }}</p>
     <p v-else class="query-note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : isAdmin ? '科目与该生入学评定一致。选择班级查看班级汇总，点击学生查看各科填写情况。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-button v-if="error" @click="load">重新加载</el-button>
@@ -54,9 +55,10 @@
     <el-dialog v-model="editing" :title="readOnly ? '查看月度评定' : '填写月度评定'" width="min(560px, 92vw)" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" append-to-body>
       <template v-if="current">
         <p>{{ current.student_name }} · {{ current.class_name }} · {{ current.month_label }} · {{ current.subject }}</p>
-        <el-form label-position="top"><MonthlyReviewForm v-model="content" :limit="current.teacher_role === 'subject_teacher' ? 600 : 2400" :disabled="saving || readOnly" /></el-form>
+        <p v-if="isDeyu" class="review-text">{{ content || '暂无评定内容' }}</p>
+        <el-form v-else label-position="top"><MonthlyReviewForm v-model="content" :limit="current.teacher_role === 'subject_teacher' ? 600 : 2400" :disabled="saving || readOnly" /></el-form>
       </template>
-      <template #footer><el-button :disabled="saving" @click="editing = false">取消</el-button><el-button v-if="!readOnly" type="primary" :loading="saving" :disabled="!completeReview(content)" @click="save">保存评定</el-button></template>
+      <template #footer><el-button :disabled="saving" @click="editing = false">{{ readOnly ? '关闭' : '取消' }}</el-button><el-button v-if="!readOnly" type="primary" :loading="saving" :disabled="!completeReview(content)" @click="save">保存评定</el-button></template>
     </el-dialog>
   </section>
 </template>
@@ -72,10 +74,11 @@ import { classPeriodHint, getWritingPeriod, changeMonthlyReportMonth, createMont
 const props = defineProps({
   classes: { type: Array, default: () => [] },
   scope: { type: String, default: 'teaching' },
+  initialMonth: { type: String, default: '' },
   student: { type: Object, default: null },
 })
 const emit = defineEmits(['saved'])
-const month = ref('')
+const month = ref(props.initialMonth)
 const period = ref(null)
 const fixedMonth = computed(() => props.scope === 'teaching' && auth.user?.role !== 'admin' && !props.student)
 
@@ -94,7 +97,8 @@ const opening = ref(false)
 const editing = ref(false)
 const saving = ref(false)
 const current = ref(null)
-const readOnly = computed(() => current.value?.can_edit === false)
+const isDeyu = computed(() => auth.role === 'deyu_director')
+const readOnly = computed(() => props.scope === 'supervision' || current.value?.can_edit === false)
 const content = ref('')
 let requestId = 0
 
@@ -127,7 +131,16 @@ async function openEditor(row) {
   try {
     const report = row.report_id ? await getMonthlyReport(row.report_id) : null
     current.value = row
-    content.value = row.teacher_role === 'head_teacher' ? report?.final_content || '' : report?.evaluations?.find(e => e.teacher_role === 'subject_teacher' && e.teacher_id === (row.teacher_id ?? auth.user?.id))?.content || ''
+    if (row.teacher_role === 'head_teacher') {
+      content.value = report?.final_content || ''
+    } else {
+      const evaluations = report?.evaluations?.filter(e => e.teacher_role === 'subject_teacher' &&
+        (props.scope !== 'supervision' || e.subject?.split('、').includes(row.subject))) || []
+      const own = evaluations.find(e => e.teacher_id === (row.teacher_id ?? auth.user?.id))
+      // 调班前的评定可能由原任课老师填写，督查按科目查阅原文。
+      const historical = props.scope === 'supervision' ? evaluations.find(e => e.content?.trim()) : null
+      content.value = own?.content || historical?.content || ''
+    }
     editing.value = true
   } catch { ElMessage.error('评定加载失败，请重试') } finally { opening.value = false }
 }
@@ -184,6 +197,7 @@ onMounted(load)
 .query-controls > .el-date-editor { width: 160px; flex: none; }
 .query-note { color: var(--ink-secondary, #445269); font-size: 13px; line-height: 1.6; margin: 14px 0; }
 .counts { font-size: 14px; color: var(--ink, #172033); font-variant-numeric: tabular-nums; }
+.review-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; color: var(--ink); }
 :deep(.el-tag--warning) { color: #865c1e; background-color: #fbf1df; }
 :deep(.el-tag--success) { color: #286349; background-color: #eaf3ee; }
 .el-pagination { margin-top: 16px; flex-wrap: wrap; }

@@ -175,6 +175,9 @@ def _report_access(db: Session, report_id: int, user: User) -> MonthlyReport:
     # 现任老师可以查看本人职责对应的转班前月评，原评定仍由冻结规则保护。
     for membership in db.query(ClassStudent).filter_by(student_id=r.student_id):
         if r in transferred_reports(db, r.student_id, membership.class_id, r.month_label):
+            # 督查进度可能指向原班评定，只沿用当前名单可追溯的调班记录。
+            if user.role == ROLE_DEYU_DIRECTOR:
+                return r
             scope = MonthlyReport(student_id=r.student_id, class_id=membership.class_id, month_label=r.month_label)
             if _evaluation_role(db, scope, user) is not None:
                 return r
@@ -389,23 +392,29 @@ def writing_status(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    user: User = Depends(_manager),
+    user: User = Depends(require_roles([ROLE_ADMIN, ROLE_TEACHER, ROLE_SUBJECT_TEACHER, ROLE_DEYU_DIRECTOR])),
 ):
     _month_bounds(month_label)
-    is_admin = user.role == ROLE_ADMIN
-    is_supervision = scope == "supervision"
-    allowed = {c.id for c in db.query(Class).all()} if is_admin else _subject_teacher_class_ids(db, user) | {
-        c.id for c in db.query(Class).filter_by(teacher_id=user.id).all()
-    }
-    if is_supervision:
+    # 德育主任仅在督查入口查看全校进度，不参与任课职责计算。
+    if user.role == ROLE_DEYU_DIRECTOR and scope != "supervision":
+        raise HTTPException(403, "德育主任仅可查阅评定填写状态")
+    viewer = None
+    if scope == "supervision" and user.role != ROLE_DEYU_DIRECTOR:
         allowed = supervised_class_ids(db, user)
+    elif user.role in (ROLE_ADMIN, ROLE_DEYU_DIRECTOR):
+        allowed = {c.id for c in db.query(Class.id)}
+    else:
+        viewer = user
+        allowed = _subject_teacher_class_ids(db, user) | {
+            c.id for c in db.query(Class.id).filter_by(teacher_id=user.id)
+        }
     if class_id is not None:
         allowed &= {class_id}
     rows, student_scopes = writing_rows(
-        db, month_label, allowed, viewer=None if is_admin or is_supervision else user,
+        db, month_label, allowed, viewer=viewer,
         student_id=student_id, keyword=keyword,
     )
-    if not is_admin and not is_supervision:
+    if viewer is not None:
         period = period_info(db, user)
         stages = dict(db.query(Class.id, Class.education_stage).filter(Class.id.in_(allowed)).all())
         for row in rows:
