@@ -112,3 +112,36 @@ def test_deyu_can_update_period_times_but_teachers_cannot(client, auth, db):
         json={"start_time": "06:30", "end_time": "07:00"},
     )
     assert denied.status_code == 403
+
+
+def test_import_preserves_parallel_lessons_and_class_labels(client, auth, db, seed_users):
+    from app.models.timetable import TimetableEntry
+    from app.models.period_time import PeriodTime
+
+    t1, t2 = seed_users["teacher1"], seed_users["teacher2"]
+    cid = client.post("/api/classes", headers=auth("admin"), json=_class_payload(t1)).json()["id"]
+    db.add(PeriodTime(period=13, start_time="07:00", end_time="07:30"))
+    db.add_all([
+        TimetableEntry(class_id=cid, teacher_id=t1, subject="语文早读", weekday=1, period=13, source_key="A"),
+        TimetableEntry(class_id=cid, teacher_id=t2, subject="英语早读", weekday=1, period=13, source_key="B"),
+        TimetableEntry(class_label="艺考班", source_stage="高中", teacher_id=t1, subject="语文早读",
+                       weekday=1, period=13, source_key="C"),
+    ])
+    db.commit()
+    mine = client.get("/api/timetables/mine", headers=auth("teacher1")).json()
+    assert len(mine) == 2 and mine[1]["class_name"] == "艺考班"
+    assert mine[1]["start_time"] == "07:00"
+    assert len(client.get("/api/timetables", headers=auth("admin")).json()) == 3
+    assert client.get("/api/timetables", params={"class_label": "艺考班"}, headers=auth("teacher2")).json() == []
+    assert client.get("/api/timetables/options", headers=auth("deyu1")).json()["class_labels"] == ["艺考班"]
+    for stage, expected in [("初中", 0), ("高中", 3)]:
+        db.add(User(username=stage, name=stage, role=ROLE_SUBJECT_TEACHER, supervisor_stage=stage,
+                    password_hash=hash_password("test123456")))
+        db.commit()
+        assert len(client.get("/api/timetables", headers=auth(stage)).json()) == expected
+    path = "/api/timetables/" + str(mine[1]["id"])
+    assert client.delete(path, headers=auth("初中")).status_code == 403
+    assert client.put(path, headers=auth("高中"), json={"teacher_id": t2}).status_code == 422
+    plan = client.post("/api/lesson-observations", headers=auth("admin"),
+                       json={"entry_id": mine[1]["id"], "lesson_date": "2026-12-21"})
+    assert plan.status_code == 200 and plan.json()["class_name"] == "艺考班"

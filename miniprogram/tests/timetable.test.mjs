@@ -18,18 +18,59 @@ function mount(name, bindings, mocks) {
   return ctx
 }
 
+test('全校课表先组合筛选再分页，保留同节课程，刷新和重置不影响排课表单', async () => {
+  const rows = Array.from({ length: 60 }, (_, id) => ({ id, class_id: 1, class_name: '一班', weekday: 1 }))
+  rows.push(
+    { id: 60, class_id: 2, class_name: '二班', weekday: 1 },
+    { id: 61, class_id: 2, class_name: '二班', weekday: 7, period: 13 },
+    { id: 62, class_id: 2, class_name: '二班', weekday: 7, period: 13 },
+    { id: 63, class_id: null, class_name: '二班', weekday: 7 },
+  )
+  const ctx = mount('index', 'form, filterClasses, pickFilterClass, pickFilterDay, resetFilters, pageRows, filteredRows, page, changePage, loadData', {
+    useAuthStore: () => ({ role: 'admin', isLoggedIn: true }),
+    listPeriodTimes: async () => [],
+    timetableOptions: async () => ({ classes: [{ id: 1, name: '一班' }, { id: 2, name: '二班' }], teachers: [] }),
+    listTimetable: async () => rows.slice(),
+  })
+  await ctx.show()
+  const view = ctx.page
+  const ids = () => Array.from(view.pageRows.value, row => row.id)
+  assert.equal(view.pageRows.value.length, 30)
+  assert.equal(view.filteredRows.value.length, 64)
+  view.pickFilterDay({ detail: { value: '7' } })
+  assert.deepEqual(ids(), [61, 62, 63])
+  view.pickFilterClass({ detail: { value: '2' } })
+  assert.deepEqual(ids(), [61, 62])
+  await view.loadData()
+  assert.deepEqual(ids(), [61, 62])
+  assert.equal(view.form.class_id, null)
+  assert.equal(view.form.weekday, 1)
+  assert.equal(view.filterClasses.value[3].name, '二班（导入）')
+  view.pickFilterClass({ detail: { value: 3 } })
+  assert.deepEqual(ids(), [63])
+  view.pickFilterDay({ detail: { value: 2 } })
+  assert.deepEqual(ids(), [])
+  view.resetFilters()
+  view.changePage(1)
+  view.changePage(1)
+  assert.deepEqual(ids(), [60, 61, 62, 63])
+  view.pickFilterClass({ detail: { value: 2 } })
+  assert.equal(view.page.value, 1)
+  assert.deepEqual(ids(), [60, 61, 62])
+})
+
 test('主管排课按所选班级筛选老师，切回个人课表和撤权后只读', async () => {
   const auth = reactive({ role: 'subject_teacher', isLoggedIn: true, user: {}, refreshMe() { this.user.supervisor_stage = stage } })
   let stage = '初中'
-  const ctx = mount('index', 'form, rows, teacherOptions, isScheduler, onClassChange, onTeacherChange, togglePersonal', {
+  const ctx = mount('index', 'form, rows, teacherOptions, isScheduler, onClassChange, onTeacherChange, togglePersonal, filterClasses, pickFilterClass, pageRows', {
     useAuthStore: () => auth,
     listPeriodTimes: async () => [],
     timetableOptions: async () => ({
       classes: [{ id: 1, teacher_ids: [2] }, { id: 2, teacher_ids: [3] }],
       teachers: [{ id: 2, name: '老师甲' }, { id: 3, name: '老师乙' }],
     }),
-    listTimetable: async () => [{ id: 6 }],
-    myTimetable: async () => [{ id: 9 }],
+    listTimetable: async () => [{ id: 6, class_id: 1, class_name: '一班' }],
+    myTimetable: async () => [{ id: 9, class_id: null, class_name: '艺考班' }],
   })
   const view = ctx.page
   await ctx.show()
@@ -42,9 +83,12 @@ test('主管排课按所选班级筛选老师，切回个人课表和撤权后�
   assert.equal(view.form.teacher_id, null)
   assert.equal(view.teacherOptions.value.length, 2)
   assert.equal(view.teacherOptions.value[1].id, 3)
+  view.pickFilterClass({ detail: { value: 1 } })
   view.togglePersonal()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(view.rows.value[0].id, 9)
+  assert.deepEqual(Array.from(view.filterClasses.value, item => item.name), ['全部班级', '艺考班'])
+  assert.equal(view.pageRows.value[0].id, 9)
   assert.equal(view.isScheduler.value, false)
   stage = ''
   await ctx.show()

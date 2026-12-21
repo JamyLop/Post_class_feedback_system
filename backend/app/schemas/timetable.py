@@ -27,7 +27,7 @@ class TimetableEntryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    class_id: int
+    class_id: int | None
     class_name: str = ""
     teacher_id: int
     teacher_name: str = ""

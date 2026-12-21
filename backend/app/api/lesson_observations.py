@@ -70,10 +70,11 @@ def plan_observation(body: ObservationCreate, db: Session = Depends(get_db), use
     if record:
         return _out(record, user.name, user)
     times = db.query(PeriodTime).filter_by(period=entry.period).first()
-    cls = db.get(Class, entry.class_id)
+    cls = db.get(Class, entry.class_id) if entry.class_id is not None else None
     record = LessonObservation(
         observer_id=user.id, entry_id=entry.id, lesson_date=body.lesson_date,
-        class_name=cls.name, education_stage=cls.education_stage, teacher_id=entry.teacher_id,
+        class_name=cls.name if cls else entry.class_label,
+        education_stage=cls.education_stage if cls else entry.source_stage, teacher_id=entry.teacher_id,
         teacher_name=db.get(User, entry.teacher_id).name,
         subject=entry.subject, classroom=entry.classroom, period=entry.period,
         start_time=times.start_time if times else "", end_time=times.end_time if times else "",

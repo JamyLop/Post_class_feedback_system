@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from sqlalchemy import Date, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -12,12 +12,17 @@ from app.models.base import TimestampMixin
 class TimetableEntry(TimestampMixin, Base):
     __tablename__ = "timetable_entries"
     __table_args__ = (
-        UniqueConstraint("class_id", "weekday", "period", name="uq_timetable_class_slot"),
-        UniqueConstraint("teacher_id", "weekday", "period", name="uq_timetable_teacher_slot"),
+        UniqueConstraint("class_id", "weekday", "period", "source_key", name="uq_timetable_class_slot"),
+        UniqueConstraint("teacher_id", "weekday", "period", "source_key", name="uq_timetable_teacher_slot"),
+        CheckConstraint("class_id IS NOT NULL OR (source_key <> '' AND class_label <> '' AND source_stage IN ('初中', '高中'))", name="ck_timetable_class_source"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    class_id: Mapped[int] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), index=True)
+    # 导入行以原表单元格及分科标识区分。普通排课共用空键，保留原有防重规则。
+    source_key: Mapped[str] = mapped_column(String(96), server_default="")
+    class_label: Mapped[str] = mapped_column(String(64), server_default="")
+    source_stage: Mapped[str] = mapped_column(String(16), server_default="")
+    class_id: Mapped[int | None] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), index=True)
     teacher_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     subject: Mapped[str] = mapped_column(String(32))
     weekday: Mapped[int] = mapped_column(Integer)

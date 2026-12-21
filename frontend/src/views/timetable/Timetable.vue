@@ -1,39 +1,41 @@
 <template>
   <section class="page timetable-page">
-    <header class="page-header">
+    <header class="page-header" :class="{ 'personal-header': !canSchedule }">
       <div>
-        <h1>{{ canSchedule ? (stage || '全校') + '课表编排' : '我的课程安排' }}</h1>
-        <p>{{ canSchedule ? '按班级或教师筛选周课表，排课时自动检查时间冲突。' : '这里展示已安排给您的每周固定课程。' }}</p>
+        <h1>{{ canSchedule ? (stage || '全校') + '课表编排' : '个人周课表' }}</h1>
+        <p v-if="canSchedule">按班级或教师筛选周课表，同一时段的课程会一起显示。</p>
       </div>
       <div class="toolbar">
         <el-switch v-if="stage" v-model="personal" active-text="我的课表" inactive-text="学段排课" @change="load" />
         <el-button v-if="canReadEvaluations" @click="observations.open()">{{ principal ? '听课记录与评价' : '课堂评价' }}</el-button>
-        <el-button v-if="canSchedule" type="primary" :icon="Plus" @click="openCell(1, 1)">新增课程</el-button>
+        <el-button v-if="canSchedule && !filters.class_label" type="primary" :icon="Plus" @click="openCell(1, 1)">新增课程</el-button>
       </div>
     </header>
 
     <div v-if="canSchedule" class="filters">
-      <el-select v-model="filters.class_id" clearable filterable placeholder="全部班级" @change="load"><el-option v-for="item in classes" :key="item.id" :label="item.name" :value="item.id" /></el-select>
+      <el-select v-model="classFilter" clearable filterable placeholder="全部班级" @change="load"><el-option v-for="item in classes" :key="item.id" :label="item.name" :value="item.id" /><el-option v-for="name in classLabels" :key="name" :label="name" :value="name" /></el-select>
       <el-select v-model="filters.teacher_id" clearable filterable placeholder="全部任课老师" @change="load"><el-option v-for="item in teachers" :key="item.id" :label="teacherLabel(item)" :value="item.id" /></el-select>
       <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
     </div>
 
-    <div class="schedule-card" v-loading="loading">
+    <PersonalTimetable v-if="!canSchedule" v-loading="loading" :entries="entries" :weekdays="weekdays"
+      :period-times="periodTimesMap" :loading="loading" />
+    <div v-else class="schedule-card" v-loading="loading">
       <div class="schedule-title">
-        <div><strong>{{ canSchedule ? '周课表' : '个人周课表' }}</strong><span v-if="canSchedule" class="schedule-tip">点击空白格可直接排课</span></div>
+        <div><strong>周课表</strong><span v-if="!filters.class_label" class="schedule-tip">点击空白格可直接排课</span></div>
         <div class="schedule-summary">
-          <span v-if="canSchedule" class="schedule-field"><b>班级</b>{{ selectedClass?.name || '全部班级' }}</span>
-          <span v-if="canSchedule" class="schedule-field selected-room"><b>班级教室</b>{{ selectedClassroom || '全部教室' }}</span>
+          <span class="schedule-field"><b>班级</b>{{ selectedClass?.name || filters.class_label || '全部班级' }}</span>
+          <span class="schedule-field selected-room"><b>班级教室</b>{{ selectedClassroom || '全部教室' }}</span>
           <span>共 {{ entries.length }} 节课</span>
         </div>
       </div>
-      <div v-if="canSchedule" class="timetable-grid-wrap">
+      <div class="timetable-grid-wrap">
         <table class="timetable-grid">
           <thead><tr><th class="period-heading">节次</th><th v-for="day in weekdays" :key="day.value">{{ day.short }}</th></tr></thead>
           <tbody>
             <tr v-for="period in periodRows" :key="period">
               <th scope="row" class="period-cell">
-                <strong>第 {{ period }} 节</strong>
+                <strong>{{ periodTitle(period) }}</strong>
                 <template v-if="schoolManager && editingPeriod === period">
                   <input v-model="periodForm.start_time" class="period-time-input" type="time" aria-label="开始时间" @click.stop>
                   <input v-model="periodForm.end_time" class="period-time-input" type="time" aria-label="结束时间" @click.stop>
@@ -41,7 +43,7 @@
                 </template>
                 <template v-else>
                   <span>{{ getPeriodTime(period) || '时间未配置' }}</span>
-                  <el-button v-if="schoolManager" link type="primary" size="small" class="period-edit-trigger" @click.stop="startPeriodEdit(period)">修改时间</el-button>
+                  <el-button v-if="schoolManager && period <= 12" link type="primary" size="small" class="period-edit-trigger" @click.stop="startPeriodEdit(period)">修改时间</el-button>
                 </template>
               </th>
               <td v-for="day in weekdays" :key="day.value" :class="['course-cell', { 'has-course': coursesAt(day.value, period).length }]">
@@ -50,24 +52,16 @@
                   <div class="course-meta">{{ row.class_name }}{{ row.classroom ? ' · ' + row.classroom : '' }}</div>
                   <div class="course-actions">
                     <el-button v-if="principal" link type="primary" size="small" @click="observations.open(row)">去听课</el-button>
-                    <el-button link size="small" @click="openEdit(row)">编辑</el-button>
+                    <el-button v-if="row.class_id && period <= 12 && classes.find(c => c.id === row.class_id)?.teacher_ids.includes(row.teacher_id)" link size="small" @click="openEdit(row)">编辑</el-button>
                     <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
                   </div>
                 </div>
-                <button v-if="!coursesAt(day.value, period).length" class="empty-slot" type="button" aria-label="新增课程" @click="openCell(day.value, period)"><span>＋</span><small>排课</small></button>
+                <button v-if="period <= 12 && !filters.class_label && !coursesAt(day.value, period).length" class="empty-slot" type="button" aria-label="新增课程" @click="openCell(day.value, period)"><span>＋</span><small>排课</small></button>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <el-table v-else :data="entries" empty-text="暂无课程安排" :default-sort="{ prop: 'weekday', order: 'ascending' }">
-        <el-table-column label="星期" prop="weekday" width="100" sortable><template #default="{ row }">{{ weekdayLabel(row.weekday) }}</template></el-table-column>
-        <el-table-column label="节次" prop="period" width="90" sortable><template #default="{ row }">第 {{ row.period }} 节</template></el-table-column>
-        <el-table-column label="上课时间" width="130"><template #default="{ row }"><span v-if="row.start_time">{{ row.start_time }}-{{ row.end_time }}</span><span v-else class="text-muted">未配置</span></template></el-table-column>
-        <el-table-column prop="subject" label="课程" min-width="130"><template #default="{ row }"><strong>{{ row.subject }}</strong></template></el-table-column>
-        <el-table-column prop="class_name" label="班级" min-width="140" />
-        <el-table-column label="上课地点" min-width="130"><template #default="{ row }">{{ row.classroom || '未填写' }}</template></el-table-column>
-      </el-table>
     </div>
 
     <ObservationDrawer v-if="canReadEvaluations" ref="observations" :principal="principal" />
@@ -89,6 +83,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import { useAuthStore } from '../../stores/auth'
 import ObservationDrawer from './ObservationDrawer.vue'
+import PersonalTimetable from './PersonalTimetable.vue'
 import { timetableOptions, createTimetableEntry, deleteTimetableEntry, listTimetable, myTimetable, updateTimetableEntry } from '../../api/timetables'
 import { listPeriodTimes, updatePeriodTime } from '../../api/period_times'
 
@@ -101,7 +96,16 @@ const stage = computed(() => auth.role === 'subject_teacher' && ['初中', '高�
 const personal = ref(false)
 const canSchedule = computed(() => schoolManager.value || (!!stage.value && !personal.value))
 const entries = ref([]), classes = ref([]), teachers = ref([]), periodTimesMap = ref({}), loading = ref(false), saving = ref(false), periodSaving = ref(false), dialogVisible = ref(false), editingId = ref(null), editingPeriod = ref(null)
-const filters = reactive({ class_id: null, teacher_id: null })
+const filters = reactive({ class_id: null, teacher_id: null, class_label: null })
+const classLabels = ref([])
+const classFilter = computed({
+  get: () => filters.class_id ?? filters.class_label,
+  set: value => {
+    filters.class_id = typeof value === 'number' ? value : null
+    filters.class_label = typeof value === 'string' && value ? value : null
+  },
+})
+const periodTitle = period => period <= 12 ? '第 ' + period + ' 节' : '其他时段'
 const form = reactive({ class_id: null, teacher_id: null, subject: '', weekday: 1, period: 1, classroom: '' })
 const periodForm = reactive({ start_time: '', end_time: '' })
 const weekdays = [{ value: 1, label: '星期一', short: '周一' }, { value: 2, label: '星期二', short: '周二' }, { value: 3, label: '星期三', short: '周三' }, { value: 4, label: '星期四', short: '周四' }, { value: 5, label: '星期五', short: '周五' }, { value: 6, label: '星期六', short: '周六' }, { value: 7, label: '星期日', short: '周日' }]
@@ -124,8 +128,8 @@ const getPeriodTime = (period) => {
   return pt ? `${pt.start_time}-${pt.end_time}` : ''
 }
 const periodRows = computed(() => {
-  const periods = new Set([...Object.keys(periodTimesMap.value).map(Number), ...entries.value.map(item => item.period)])
-  return (periods.size ? [...periods] : Array.from({ length: 8 }, (_, index) => index + 1)).sort((a, b) => a - b)
+  const periods = new Set([...Object.keys(periodTimesMap.value).map(Number).filter(p => p <= 12), ...entries.value.map(item => item.period)])
+  return (periods.size ? [...periods] : Array.from({ length: 8 }, (_, index) => index + 1)).sort((a, b) => (periodTimesMap.value[a]?.start_time || '99:99').localeCompare(periodTimesMap.value[b]?.start_time || '99:99') || a - b)
 })
 const slots = computed(() => {
   const map = new Map()
@@ -154,6 +158,7 @@ async function loadOptions() {
     canSchedule.value ? timetableOptions() : null,
   ])
   periodTimesMap.value = Object.fromEntries(times.map(pt => [pt.period, pt]))
+  classLabels.value = options?.class_labels || []
   classes.value = options?.classes || []
   teachers.value = options?.teachers || []
 }
@@ -207,7 +212,9 @@ h1 { margin:0 0 6px; color:var(--ink); font-size:22px; } p { margin:0; color:#64
 .lesson .course-subject, .lesson .course-meta { white-space:normal; overflow-wrap:anywhere; }
 .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 .period-time-hint { margin-top:4px; font-size:12px; color:#64748b; }
-.text-muted { color:#94a3b8; font-size:12px; }
+.personal-header { margin-bottom:0; align-items:center; flex-wrap:wrap; }
+.personal-header h1 { margin:0; }
 @media (prefers-reduced-motion: reduce) { .course-cell, .empty-slot { transition:none; } }
 @media (max-width: 680px) { .page-header { display:grid; }.form-grid { grid-template-columns:1fr; }.schedule-title > div { align-items:flex-start; flex-direction:column; gap:3px; } }
+@media (max-width: 680px) { .personal-header { display:flex; gap:10px; } }
 </style>

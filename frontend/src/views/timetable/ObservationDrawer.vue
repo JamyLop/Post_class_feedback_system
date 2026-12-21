@@ -3,7 +3,7 @@
     size="min(480px, 100vw)" :close-on-click-modal="false" :before-close="close">
     <section v-if="lesson" class="summary">
       <strong>{{ lesson.subject }} · {{ lesson.teacher_name }}</strong>
-      <p>{{ lesson.class_name }} · {{ lesson.classroom || '教室未填写' }}</p>
+      <p>{{ lesson.class_name }}<template v-if="principal && lesson.classroom && lesson.classroom !== lesson.class_name"> · {{ lesson.classroom }}</template></p>
       <p>{{ current?.lesson_date || '周' + '一二三四五六日'[course.weekday - 1] }} · 第 {{ lesson.period }} 节
         <span v-if="lesson.start_time">{{ lesson.start_time }}–{{ lesson.end_time }}</span>
       </p>
@@ -40,7 +40,7 @@
       <el-empty v-if="!busy && !filtered.length" :description="principal ? '暂无听课记录' : '暂无课堂评价'" />
       <article v-for="item in filtered" :key="item.id">
         <strong>{{ item.subject }} · {{ item.teacher_name }} · {{ item.class_name }}</strong>
-        <p>{{ item.lesson_date }} · 第 {{ item.period }} 节 · {{ item.classroom || '教室未填写' }}</p>
+        <p>{{ item.lesson_date }} · 第 {{ item.period }} 节<template v-if="principal && item.classroom && item.classroom !== item.class_name"> · {{ item.classroom }}</template></p>
         <template v-if="item.comment">
           <p>评价人　{{ item.observer_name }}{{ item.rating ? ' · ' + item.rating + ' / 5 分' : '' }}</p>
           <p class="comment">{{ item.comment }}</p>
