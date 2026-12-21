@@ -10,10 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.class_ import Class
-from app.models.monthly_report import MONTHLY_EVAL_ROLE_HEAD, MONTHLY_EVAL_ROLE_SUBJECT
 from app.models.user import ROLE_ADMIN, ROLE_DEYU_DIRECTOR, ROLE_SUBJECT_TEACHER, USER_STATUS_ACTIVE, User
 from app.services.monthly_writing import writing_rows
-from app.services.supervision_scope import supervisor_stage
+from app.services.monthly_sms_schedule import SCOPES, supervisor_scope, writing_scope
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +34,12 @@ def recipients(db: Session, kind: str) -> list[Recipient]:
         if len(users) != 1:
             logger.error("monthly_sms principal_missing_or_ambiguous")
             return []
-        targets = [(users[0], "全校")]
+        targets = [(users[0], scope) for scope in SCOPES]
     else:
         targets = []
         for user in active.filter(User.role.in_([ROLE_DEYU_DIRECTOR, ROLE_SUBJECT_TEACHER])).order_by(User.id):
-            if user.role == ROLE_DEYU_DIRECTOR:
-                targets.append((user, "德育"))
-            elif stage := supervisor_stage(user):
-                targets.append((user, stage + "学科"))
+            if scope := supervisor_scope(user):
+                targets.append((user, scope))
 
     result = []
     for user, scope in targets:
@@ -53,35 +50,41 @@ def recipients(db: Session, kind: str) -> list[Recipient]:
     return result
 
 
-def template_params(db: Session, day: date, kind: str) -> dict[str, dict[str, str]]:
+def template_params(db: Session, day: date, kind: str, batches=None):
     last = day.replace(day=1) - timedelta(days=1)
     period = f"{last.year}年{last.month}月"
-    scopes = ("初中学科", "高中学科", "德育")
     if kind == "start":
-        return {scope: dict(period=period, scope=scope) for scope in scopes}
+        return {scope: dict(period=period, scope=scope) for scope in SCOPES}
 
-    stages = dict(db.query(Class.id, Class.education_stage).all())
+    # 仅查询到期批次，按班级与职责同时归属。一个班可以分别进入学科和德育批次。
+    query = db.query(Class.id, Class.education_stage)
+    if batches is not None:
+        membership = {(batch.scope, cid): batch.batch_no for batch in batches for cid in batch.class_ids}
+        query = query.filter(Class.id.in_({cid for _, cid in membership}))
+    stages = dict(query.all())
     rows, _ = writing_rows(db, last.strftime("%Y-%m"), set(stages), viewer=None)
     total, written = Counter(), Counter()
     for row in rows:
-        if row["teacher_role"] == MONTHLY_EVAL_ROLE_HEAD:
-            keys = ("德育",)
-        elif row["teacher_role"] == MONTHLY_EVAL_ROLE_SUBJECT:
-            # 校长汇总涵盖全校，未设置正式学段的班级不可归给任一学段主管。
-            stage = stages.get(row["class_id"])
-            keys = ("学科", stage + "学科") if stage else ("学科",)
-        else:
+        scope = writing_scope(row["teacher_role"], stages.get(row["class_id"]))
+        if not scope:
             continue
-        total.update(keys)
+        key = scope
+        if batches is not None:
+            number = membership.get((scope, row["class_id"]))
+            if not number:
+                continue
+            key = (scope, number)
+        total[key] += 1
         if row["writing_status"] == "written":
-            written.update(keys)
+            written[key] += 1
 
     def progress(scope):
         return f"{written[scope]}/{total[scope]}"
 
-    if kind == "summary":
-        return {"全校": dict(period=period, subject=progress("学科"), moral=progress("德育"))}
-    return {scope: dict(period=period, scope=scope, progress=progress(scope)) for scope in scopes}
+    if batches is not None:
+        return {(b.scope, b.batch_no): dict(period=period, scope=f"{b.scope}第{b.batch_no}批",
+                                            progress=progress((b.scope, b.batch_no))) for b in batches}
+    return {scope: dict(period=period, scope=scope, progress=progress(scope)) for scope in SCOPES}
 
 
 def send_aliyun(phone: str, template: str, params: dict, delivery_id: int):

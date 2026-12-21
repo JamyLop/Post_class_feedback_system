@@ -8,23 +8,27 @@
           <el-date-picker v-model="month" type="month" format="YYYY 年 M 月" value-format="YYYY-MM"
             :clearable="false" :disabled="loading || saving" @change="load" aria-label="提醒月份" />
         </el-form-item>
-        <el-form-item label="开始日期">
+        <el-form-item label="主管启动提醒日期">
           <el-date-picker v-model="start" format="M 月 D 日" value-format="YYYY-MM-DD" :clearable="false"
-            :disabled="!info || info.locked || saving" :disabled-date="disabledDate" aria-label="开始日期" />
+            :disabled="!info || info.locked || saving" :disabled-date="disabledDate" aria-label="主管启动提醒日期" />
         </el-form-item>
       </el-form>
       <template v-if="info && start">
         <div class="plan" aria-live="polite">
-          <strong>{{ info.report_month }} 月度评定</strong><span>连续 7 天 · 北京时间</span>
+          <strong>{{ info.report_month }} 月度评定</strong><span>北京时间</span>
           <dl>
-            <dt>主管首次提醒</dt><dd>{{ label(0) }} 09:00</dd>
-            <dt>主管填写进度</dt><dd>{{ label(0) }} 至 {{ label(6) }}，每天 17:00</dd>
-            <dt>李娜校长汇总</dt><dd>{{ label(7) }} 17:00</dd>
+            <dt>未启动主管提醒</dt><dd>{{ label(0) }} 09:00</dd>
+          </dl>
+          <p v-if="!info.batches.length">尚未启动班级</p>
+          <dl v-for="batch in info.batches" :key="batch.scope + batch.batch_no">
+            <dt>{{ batch.scope }}第{{ batch.batch_no }}批</dt><dd>{{ batch.class_names.join('、') }}</dd>
+            <dt>主管进度</dt><dd>{{ label(0, batch.first_daily) }} 至 {{ label(6, batch.first_daily) }} 每天 17:00</dd>
+            <dt>通报李校长</dt><dd>{{ batch.summary_date }} 10:00</dd>
           </dl>
         </div>
         <p v-if="info.locked">本月已有发送记录或已过可调整时间，请切换提醒月份。</p>
         <p v-else-if="start < info.earliest">原定开始时间已过，可重新选择本月尚未到上午 9 点的日期。</p>
-        <p v-else>仅调整所选月份。第 7 天结束后仍可补录评定。</p>
+        <p v-else>此处只设置启动提醒。主管按班级分批启动，每批独立通知 7 天。</p>
       </template>
       <el-button v-else-if="!loading" @click="load">重新加载</el-button>
     </section>
@@ -70,8 +74,8 @@ function disabledDate(date) {
   const iso = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())).toISOString()
   return !info.value || !iso.startsWith(month.value) || iso.slice(0, 10) < info.value.earliest
 }
-function label(offset) {
-  const date = new Date(start.value + 'T00:00:00Z')
+function label(offset, first = start.value) {
+  const date = new Date(first + 'T00:00:00Z')
   date.setUTCDate(date.getUTCDate() + offset)
   return `${date.getUTCMonth() + 1}月${date.getUTCDate()}日`
 }
@@ -94,7 +98,7 @@ async function save() {
 .plan span { display: inline-block; margin-left: 10px; color: var(--brand-strong); font-size: 13px; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 14px; margin: 14px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
 dt, p { color: var(--ink-2); }
-dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+dd { overflow-wrap: anywhere; margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 p { margin: 12px 0 0; font-size: 13px; line-height: 1.6; }
 @media (max-width: 480px) {
   .schedule :deep(.el-form) { grid-template-columns: 1fr; gap: 0; }

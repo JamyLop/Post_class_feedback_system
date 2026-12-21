@@ -43,9 +43,8 @@
       </view>
     </view>
 
-    <!-- 操作栏：任课老师仅评价，不展示新建入口 -->
     <view class="action-bar">
-      <button class="btn-primary" @click="goGenerate">新建评定</button>
+      <button v-if="canQueryWriting" class="btn-primary" @click="goGenerate">填写上月评定</button>
       <button class="btn-outline" @click="refreshPage" :loading="loading" :disabled="loading">刷新</button>
     </view>
 
@@ -54,7 +53,7 @@
       <view v-if="loading" class="loading-bar">
         <text class="loading-text">加载中...</text>
       </view>
-      <EmptyState v-else-if="!reportList.length" :title="isSubjectTeacher ? '暂无所带班级的月度评定' : '暂无月度评定'" :desc="isSubjectTeacher ? '点击「新建评定」开始填写对应学科' : '点击「新建评定」开始'" />
+      <EmptyState v-else-if="!reportList.length" :title="isSubjectTeacher ? '暂无所带班级的月度评定' : '暂无月度评定'" :desc="canQueryWriting ? '点击「填写上月评定」开始' : '可切换月份或班级查询'" />
       <view v-else class="report-list">
         <view v-for="(item, idx) in reportList" :key="item.id" class="report-row" :class="{ 'has-border': idx > 0 }" @click="goDetail(item.id)">
           <view class="report-info">

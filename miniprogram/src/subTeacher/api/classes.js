@@ -32,7 +32,12 @@ export const addStudentsToClass = (classId, studentIds, extra = {}) => {
   return http.post(`/classes/${classId}/students`, { student_ids: ids, ...rest, ...extra })
 }
 
-// 教师仅能读取自己的课表；德育主任可按班级或教师查看全校安排。
+// 排课范围由服务端按角色和学段确定，个人课表保留跨学段任课。
+export const timetableOptions = () => http.get('/timetables/options')
+export const listObservations = () => http.get('/lesson-observations')
+export const planObservation = (data) => http.post('/lesson-observations', data)
+export const evaluateLesson = (id, data) => http.put(`/lesson-observations/${id}`, data)
+export const cancelObservation = (id) => http.del(`/lesson-observations/${id}`)
 export const myTimetable = () => http.get('/timetables/mine')
 export const listTimetable = (params = {}) => http.get('/timetables', params)
 export const createTimetableEntry = (data) => http.post('/timetables', data)

@@ -9,7 +9,7 @@ export const ENTRIES = [
   { roles: ['consultant'], title: '新建学生', desc: '免班级快捷建学生，自动关联自己', route: '/subConsultant/quickStudent/index', group: '成长档案' },
   { roles: ['consultant'], title: '新建档案', desc: '为关联学生建档，未分班也可建', route: '/subConsultant/createCase/index', group: '成长档案' },
   { roles: ['teacher', 'admin', 'subject_teacher', 'deyu_director'], title: '月考成绩', desc: '查看成绩、班级汇总与教师评价', route: '/subTeacher/weeklyScores/index', group: '教学管理' },
-  { roles: ['teacher', 'admin', 'subject_teacher', 'deyu_director'], title: '课程表', desc: '管理员、德育主任统一排课，教师查看个人课程安排', route: '/subTeacher/timetable/index', group: '教学管理' },
+  { roles: ['teacher', 'admin', 'subject_teacher', 'deyu_director'], title: '课程表', desc: '校长听课评价，主管按学段排课，教师查看个人课表', route: '/subTeacher/timetable/index', group: '教学管理' },
   { roles: ['consultant'], title: '学生月考', desc: '查看所负责学生的月考成绩', route: '/subTeacher/weeklyScores/index', group: '成长档案' },
   { roles: ['teacher', 'admin'], title: '月度评定', desc: '手动填写、审阅与发布评定', route: '/subTeacher/monthlyReports/index', group: '教学管理' },
   { roles: ['subject_teacher'], title: '月度评定', desc: '查看所带班级评定，填写学科评价', route: '/subTeacher/monthlyReports/index', group: '教学管理' },

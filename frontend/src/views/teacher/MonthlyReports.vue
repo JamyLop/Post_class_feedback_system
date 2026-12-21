@@ -6,7 +6,7 @@
         <h1>月度评定管理</h1>
         <p>任课老师填写对应学科，班主任填写德育；均按总结、问题、计划填写，审阅后发布。</p>
       </div>
-      <el-button type="primary" @click="openGenerate"><el-icon><Plus /></el-icon>新建月度评定</el-button>
+      <el-button v-if="auth.role !== 'admin'" type="primary" @click="openGenerate"><el-icon><Plus /></el-icon>填写上月评定</el-button>
     </header>
 
     <el-tabs v-model="activeTab">
@@ -43,7 +43,7 @@
         </el-table-column>
         <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">查看/编辑</el-button>
+            <el-button link type="primary" @click="openDetail(row)">{{ row.can_manage || row.can_evaluate ? '查看/编辑' : '查看' }}</el-button>
             <el-button v-if="row.can_publish && row.status==='generated'" link type="success" @click="publishRow(row)">发布</el-button>
             <el-button v-if="row.can_publish" link type="danger" @click="removeRow(row)">删除</el-button>
           </template>
@@ -54,14 +54,15 @@
     </template>
     <!-- 手动填写 -->
     <el-dialog v-model="genVisible" title="填写月度评定" width="560px" destroy-on-close>
-      <div class="gen-tip">选择学生与月份，填写评定内容后保存为待发布。</div>
+      <div class="gen-tip">选择班级和学生，填写评定内容后保存为待发布。</div>
       <el-form label-position="top">
         <el-form-item label="班级"><el-select v-model="genForm.class_id" style="width: 100%" @change="onGenClassChange"><el-option v-for="c in classes" :key="c.id" :label="c.name" :value="c.id" /></el-select></el-form-item>
         <el-form-item label="学生"><el-select v-model="genForm.student_id" filterable style="width: 100%"><el-option v-for="s in genStudents" :key="s.id" :label="`${s.name}（${s.username}）`" :value="s.id" /></el-select></el-form-item>
-        <el-form-item label="月份"><el-date-picker v-model="genForm.month_label" type="month" placeholder="选择月份" value-format="YYYY-MM" style="width: 100%" /></el-form-item>
-        <MonthlyReviewForm v-model="genForm.final_content" />
+        <el-form-item label="评定月份">{{ genForm.month_label }}（上月）</el-form-item>
+        <el-alert v-if="blocked" :title="blocked" type="info" :closable="false" />
+        <MonthlyReviewForm v-else v-model="genForm.final_content" />
       </el-form>
-      <template #footer><el-button @click="genVisible=false">取消</el-button><el-button type="primary" :loading="generating" @click="submitGenerate">保存待发布</el-button></template>
+      <template #footer><el-button @click="genVisible=false">取消</el-button><el-button type="primary" :loading="generating" :disabled="!!blocked" @click="submitGenerate">保存待发布</el-button></template>
     </el-dialog>
 
     <!-- 详情/编辑 -->
@@ -91,7 +92,7 @@
 <script setup>
 import MonthlyWritingStatus from '../../components/MonthlyWritingStatus.vue'
 import { useAuthStore } from '../../stores/auth'
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import MonthlyReviewForm from '../../components/MonthlyReviewForm.vue'
 import { completeReview, reviewError } from '../../utils/monthlyReview'
 import MonthlyReportEvaluations from '../../components/MonthlyReportEvaluations.vue'
@@ -99,7 +100,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import { listClasses, listStudents } from '../../api/classes'
 import { listUsers } from '../../api/classes'
-import { deleteMonthlyReport, createMonthlyReport, listMonthlyReports, publishMonthlyReport, updateMonthlyReport } from '../../api/monthlyReports'
+import { getCreationPeriod, creationBlock, deleteMonthlyReport, createMonthlyReport, listMonthlyReports, publishMonthlyReport, updateMonthlyReport } from '../../api/monthlyReports'
 
 const auth = useAuthStore()
 const canQueryWriting = ['admin', 'teacher', 'subject_teacher'].includes(auth.role)
@@ -115,7 +116,7 @@ const saving = ref(false)
 
 const filters = ref({ class_id: null, student_id: null, month_label: '', status: '' })
 const genVisible = ref(false)
-const genForm = ref({ class_id: null, student_id: null, month_label: new Date().toISOString().slice(0,7), final_content: '' })
+const genForm = ref({ class_id: null, student_id: null, month_label: '', final_content: '' })
 const genStudents = ref([])
 const detailVisible = ref(false)
 const current = ref(null)
@@ -142,14 +143,17 @@ async function onGenClassChange(cid) {
   genForm.value.student_id = null
   genStudents.value = cid ? await listStudents(cid) : []
 }
-function openGenerate() {
-  genForm.value = { class_id: filters.value.class_id || classes.value[0]?.id || null, student_id: null, month_label: new Date().toISOString().slice(0,7), final_content: '' }
+const period = ref(null)
+const blocked = computed(() => creationBlock(period.value, genForm.value.class_id))
+async function openGenerate() {
+  period.value = await getCreationPeriod()
+  genForm.value = { class_id: filters.value.class_id || classes.value[0]?.id || null, student_id: null, month_label: period.value.report_month, final_content: '' }
   if (genForm.value.class_id) onGenClassChange(genForm.value.class_id)
   genVisible.value = true
 }
 async function submitGenerate() {
-  if (!genForm.value.class_id || !genForm.value.student_id || !genForm.value.month_label) { ElMessage.warning('请选择班级、学生和月份'); return }
-  if (generating.value) return
+  if (!genForm.value.class_id || !genForm.value.student_id || !genForm.value.month_label) { ElMessage.warning('请选择班级和学生'); return }
+  if (generating.value || blocked.value) return
   if (!completeReview(genForm.value.final_content)) { ElMessage.warning(reviewError(genForm.value.final_content)); return }
   generating.value = true
   try {

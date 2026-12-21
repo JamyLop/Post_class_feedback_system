@@ -190,6 +190,10 @@
           "style": { "navigationBarTitleText": "选择已有学生" }
         },
         {
+          "path": "timetable/observations",
+          "style": { "navigationBarTitleText": "听课与课堂评价" }
+        },
+        {
           "path": "timetable/index",
           "style": { "navigationBarTitleText": "课程表" }
         },

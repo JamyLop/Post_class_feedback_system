@@ -1,6 +1,6 @@
 import re
 from datetime import date, datetime
-from typing import Any
+from typing import Annotated, Any
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -18,6 +18,13 @@ def validate_review(value: str) -> str:
             if len(re.sub(r"\s", "", part)) < 50:
                 raise ValueError(f"{label}至少填写50字（不含空白）")
     return value
+
+
+class MonthlyWritingStartIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_month: str = Field(pattern=r"^\d{4}-\d{2}$")
+    scope: Literal["初中学科", "高中学科", "德育"]
+    class_ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(min_length=1)
 
 
 class MonthlyReportScopeIn(BaseModel):
@@ -115,6 +122,7 @@ class MonthlyWritingStatusItem(BaseModel):
     teacher_id: int | None = None
     teacher_name: str = ""
     can_edit: bool = False
+    blocked_reason: str = ""
     assignment_required: bool = False
 
 

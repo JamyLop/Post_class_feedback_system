@@ -34,7 +34,7 @@
         />
       </div>
 
-      <p v-if="supervisorStage" class="header-desc">{{ supervisorStage }}主管可查看本学段所有老师的月度评定填写状态与月考成绩。</p>
+      <p v-if="supervisorStage" class="header-desc">{{ supervisorStage }}主管可编排本学段课表，查看本学段所有老师的月度评定填写状态与月考成绩。</p>
       <el-table :data="users" v-loading="loading" empty-text="当前角色暂无用户" style="width: 100%">
         <el-table-column prop="id" label="序号" width="80" />
         <el-table-column label="姓名 / 身份" min-width="160">

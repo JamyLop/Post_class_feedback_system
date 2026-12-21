@@ -1,20 +1,57 @@
-"""课表 API：德育主任统一排课，教师只读取自己的安排。"""
+"""全校排课、学段排课与教师个人课表。"""
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth.deps import get_current_user, require_roles
+from app.auth.deps import get_current_user
 from app.core.database import get_db
 from app.models.class_ import Class, ClassTeacher
 from app.models.period_time import PeriodTime
 from app.models.timetable import TimetableEntry
 from app.models.user import ROLE_ADMIN, ROLE_DEYU_DIRECTOR, ROLE_SUBJECT_TEACHER, ROLE_TEACHER, User
 from app.schemas.timetable import TimetableEntryCreate, TimetableEntryOut, TimetableEntryUpdate
+from app.services.supervision_scope import supervisor_stage
 
 router = APIRouter(prefix="/timetables", tags=["timetables"])
-_scheduler = require_roles([ROLE_ADMIN, ROLE_DEYU_DIRECTOR])
+_school_roles = (ROLE_ADMIN, ROLE_DEYU_DIRECTOR)
 _teacher_roles = (ROLE_TEACHER, ROLE_SUBJECT_TEACHER)
+
+
+def _scheduler(user: User = Depends(get_current_user)) -> User:
+    if user.role not in _school_roles and not supervisor_stage(user):
+        raise HTTPException(status_code=403, detail="无权排课")
+    return user
+
+
+def _check_class(db: Session, user: User, class_id: int) -> Class:
+    cls = db.get(Class, class_id)
+    if cls is None:
+        raise HTTPException(status_code=404, detail="班级不存在")
+    if user.role not in _school_roles and cls.education_stage != supervisor_stage(user):
+        raise HTTPException(status_code=403, detail="仅可编排本学段课程")
+    return cls
+
+
+@router.get("/options")
+def schedule_options(db: Session = Depends(get_db), user: User = Depends(_scheduler)):
+    # 只返回排课所需的班级和已关联教师，不开放用户管理或全校通讯录。
+    query = db.query(Class)
+    if stage := supervisor_stage(user):
+        query = query.filter(Class.education_stage == stage)
+    classes = query.order_by(Class.id).all()
+    assigned = {cls.id: {cls.teacher_id} for cls in classes}
+    for cid, tid in db.query(ClassTeacher.class_id, ClassTeacher.teacher_id).filter(
+        ClassTeacher.class_id.in_(assigned.keys())
+    ):
+        assigned[cid].add(tid)
+    teachers = db.query(User).filter(
+        User.id.in_(set().union(*assigned.values())), User.role.in_(_teacher_roles), User.status == "active"
+    ).order_by(User.name, User.id).all()
+    return {
+        "classes": [dict(id=c.id, name=c.name, teacher_ids=sorted(assigned[c.id])) for c in classes],
+        "teachers": [dict(id=t.id, name=t.name, subject=t.subject, role=t.role) for t in teachers],
+    }
 
 
 def _out(db: Session, rows: list[TimetableEntry]) -> list[dict]:
@@ -31,12 +68,10 @@ def _out(db: Session, rows: list[TimetableEntry]) -> list[dict]:
     ]
 
 
-def _validate_assignment(db: Session, class_id: int, teacher_id: int) -> None:
-    cls = db.get(Class, class_id)
+def _validate_assignment(db: Session, user: User, class_id: int, teacher_id: int) -> None:
+    cls = _check_class(db, user, class_id)
     teacher = db.get(User, teacher_id)
-    if cls is None:
-        raise HTTPException(status_code=404, detail="班级不存在")
-    if teacher is None or teacher.role not in _teacher_roles:
+    if teacher is None or teacher.role not in _teacher_roles or teacher.status != "active":
         raise HTTPException(status_code=422, detail="请选择班主任或任课老师")
     # 排课必须落在既有教学关系内，避免把课程误排给无关教师。
     is_assigned = cls.teacher_id == teacher_id or db.query(ClassTeacher.id).filter_by(class_id=class_id, teacher_id=teacher_id).first()
@@ -56,19 +91,25 @@ def _save(db: Session, entry: TimetableEntry) -> TimetableEntry:
 
 @router.get("", response_model=list[TimetableEntryOut])
 def list_timetable(
+    entry_id: int | None = Query(default=None),
     class_id: int | None = Query(default=None),
     teacher_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     query = db.query(TimetableEntry)
-    if user.role in _teacher_roles:
+    stage = supervisor_stage(user)
+    if stage:
+        query = query.join(Class).filter(Class.education_stage == stage)
+    elif user.role in _teacher_roles:
         query = query.filter(TimetableEntry.teacher_id == user.id)
-    elif user.role not in (ROLE_ADMIN, ROLE_DEYU_DIRECTOR):
+    elif user.role not in _school_roles:
         raise HTTPException(status_code=403, detail="无权查看课表")
+    if entry_id is not None:
+        query = query.filter(TimetableEntry.id == entry_id)
     if class_id is not None:
         query = query.filter(TimetableEntry.class_id == class_id)
-    if teacher_id is not None and user.role in (ROLE_ADMIN, ROLE_DEYU_DIRECTOR):
+    if teacher_id is not None and (stage or user.role in _school_roles):
         query = query.filter(TimetableEntry.teacher_id == teacher_id)
     return _out(db, query.order_by(TimetableEntry.weekday, TimetableEntry.period, TimetableEntry.id).all())
 
@@ -83,30 +124,35 @@ def my_timetable(db: Session = Depends(get_db), user: User = Depends(get_current
 
 @router.post("", response_model=TimetableEntryOut)
 def create_timetable_entry(body: TimetableEntryCreate, db: Session = Depends(get_db), user: User = Depends(_scheduler)):
-    _validate_assignment(db, body.class_id, body.teacher_id)
-    entry = TimetableEntry(**body.model_dump(), subject=body.subject.strip(), classroom=body.classroom.strip())
+    _validate_assignment(db, user, body.class_id, body.teacher_id)
+    entry = TimetableEntry(**body.model_dump())
     db.add(entry)
     return _out(db, [_save(db, entry)])[0]
 
 
 @router.put("/{entry_id}", response_model=TimetableEntryOut)
 def update_timetable_entry(entry_id: int, body: TimetableEntryUpdate, db: Session = Depends(get_db), user: User = Depends(_scheduler)):
-    entry = db.get(TimetableEntry, entry_id)
+    entry = db.get(TimetableEntry, entry_id, with_for_update=True)
     if entry is None:
         raise HTTPException(status_code=404, detail="课程不存在")
+    # 调班时原班和目标班都必须在权限内。
+    _check_class(db, user, entry.class_id)
     changes = body.model_dump(exclude_unset=True)
+    if None in changes.values():
+        raise HTTPException(status_code=422, detail="课程字段不能为 null")
     class_id, teacher_id = changes.get("class_id", entry.class_id), changes.get("teacher_id", entry.teacher_id)
-    _validate_assignment(db, class_id, teacher_id)
+    _validate_assignment(db, user, class_id, teacher_id)
     for field, value in changes.items():
-        setattr(entry, field, value.strip() if field in ("subject", "classroom") else value)
+        setattr(entry, field, value)
     return _out(db, [_save(db, entry)])[0]
 
 
 @router.delete("/{entry_id}")
 def delete_timetable_entry(entry_id: int, db: Session = Depends(get_db), user: User = Depends(_scheduler)):
-    entry = db.get(TimetableEntry, entry_id)
+    entry = db.get(TimetableEntry, entry_id, with_for_update=True)
     if entry is None:
         raise HTTPException(status_code=404, detail="课程不存在")
+    _check_class(db, user, entry.class_id)
     db.delete(entry)
     db.commit()
     return {"ok": True}

@@ -10,6 +10,7 @@
         <p>查看全部学生总案，重点审查待复盘方案，提交德育督导与行为改进建议。</p>
       </div>
     </header>
+    <MonthlyWritingStart />
 
     <div class="kpi-grid">
       <button class="kpi-card total" :class="{ 'is-active': activeKpi === 'total' }" type="button" @click="handleKpiClick('total')">
@@ -123,6 +124,7 @@
 </template>
 
 <script setup>
+import MonthlyWritingStart from '../../components/MonthlyWritingStart.vue'
 import { computed, onMounted, ref } from 'vue'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'

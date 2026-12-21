@@ -7,7 +7,7 @@
     </view>
 
     <view class="card">
-      <text class="card-title">选择学生与月份</text>
+      <text class="card-title">选择学生</text>
       <view class="form">
         <view class="field">
           <text class="field-label">学生 <text class="required">*</text></text>
@@ -19,25 +19,21 @@
           </picker>
         </view>
         <view class="field">
-          <text class="field-label">月份 <text class="required">*</text></text>
-          <picker mode="date" fields="month" :value="monthLabel" :disabled="!!targetStudentId" @change="monthLabel = $event.detail.value">
-            <view class="picker-box">
-              <text class="picker-text">{{ monthLabel || '选择月份' }}</text>
-              <text class="picker-arrow">▼</text>
-            </view>
-          </picker>
+          <text class="field-label">评定月份（上月）</text>
+          <text class="picker-text">{{ monthLabel || '加载中…' }}</text>
         </view>
       </view>
     </view>
 
     <view class="card">
       <text class="card-title">{{ evaluationRole === 'head_teacher' ? '德育月度评定' : (evaluationRole === 'subject_teacher' || auth.role === 'subject_teacher' ? '学科月度评定' : '月度评定') }} <text class="required">*</text></text>
-      <MonthlyReviewForm v-model="content" :limit="evaluationRole === 'head_teacher' ? 2400 : 600" :disabled="submitting || loadingContent || loadFailed" />
+      <text v-if="blocked" class="p">{{ blocked }}</text>
+      <MonthlyReviewForm v-else v-model="content" :limit="evaluationRole === 'head_teacher' ? 2400 : 600" :disabled="submitting || loadingContent || loadFailed" />
       <button v-if="loadFailed" size="mini" @click="loadStudents">加载失败，点击重试</button>
     </view>
 
     <view class="submit-bar">
-      <button class="btn-submit" :loading="submitting" :disabled="submitting || loadingContent || loadFailed" @click="handleCreate">
+      <button class="btn-submit" :loading="submitting" :disabled="submitting || loadingContent || loadFailed || !!blocked" @click="handleCreate">
         {{ submitting ? '保存中...' : '保存评定' }}
       </button>
     </view>
@@ -49,10 +45,10 @@ import { useAuthStore } from '../../stores/auth'
 import MonthlyReviewForm from '../../components/MonthlyReviewForm.vue'
 import { completeReview, reviewError } from '../../utils/monthlyReview'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { listClassStudents } from '../api/classes'
-import { createMonthlyReport, listMonthlyReports, saveMonthlyEvaluation, updateMonthlyReport } from '../../api/monthlyReports'
+import { getCreationPeriod, creationBlock, createMonthlyReport, listMonthlyReports, saveMonthlyEvaluation, updateMonthlyReport } from '../../api/monthlyReports'
 
 const auth = useAuthStore()
 const classId = ref(null)
@@ -66,16 +62,15 @@ const loadingContent = ref(false)
 const loadFailed = ref(false)
 
 const monthLabel = ref('')
-const now = new Date()
-monthLabel.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-
+const blocked = ref('')
+let requestedMonth = ''
 const studentNames = computed(() => studentList.value.map(s => s.name))
 
 onLoad((options) => {
   classId.value = Number(options.classId)
   targetStudentId.value = Number(options.studentId) || null
   evaluationRole.value = options.evaluationRole || ''
-  if (options.month) monthLabel.value = options.month
+  requestedMonth = options.month || ''
   loadStudents()
 })
 
@@ -83,6 +78,15 @@ async function loadStudents() {
   loadingContent.value = true
   loadFailed.value = false
   try {
+    const period = await getCreationPeriod()
+    monthLabel.value = period.report_month
+    blocked.value = requestedMonth && requestedMonth !== monthLabel.value
+      ? '评定月份已变化，请返回列表刷新。'
+      : creationBlock(period, classId.value, evaluationRole.value)
+    if (blocked.value) return
+    if (!evaluationRole.value) {
+      evaluationRole.value = period.classes[classId.value].head ? 'head_teacher' : 'subject_teacher'
+    }
     studentList.value = await listClassStudents(classId.value)
     if (targetStudentId.value) {
       const index = studentList.value.findIndex(s => s.id === targetStudentId.value)
@@ -98,7 +102,7 @@ async function loadStudents() {
 }
 
 async function handleCreate() {
-  if (submitting.value || loadingContent.value || loadFailed.value) return
+  if (submitting.value || loadingContent.value || loadFailed.value || blocked.value || !monthLabel.value) return
   if (!completeReview(content.value)) {
     uni.showToast({ title: reviewError(content.value), icon: 'none' })
     return
@@ -107,11 +111,6 @@ async function handleCreate() {
     uni.showToast({ title: '暂无学生', icon: 'none' })
     return
   }
-  if (!monthLabel.value) {
-    uni.showToast({ title: '请选择月份', icon: 'none' })
-    return
-  }
-
   const student = studentList.value[studentIndex.value]
   if (!student) return
 
@@ -124,10 +123,17 @@ async function handleCreate() {
       final_content: content.value.trim(),
       ...(evaluationRole.value ? { evaluation_role: evaluationRole.value } : {}),
     }
-    const existing = (await listMonthlyReports({ student_id: student.id, class_id: classId.value, month_label: monthLabel.value }))[0]
+    const existing = targetStudentId.value || evaluationRole.value === 'subject_teacher'
+      ? (await listMonthlyReports({ student_id: student.id, class_id: classId.value, month_label: monthLabel.value }))[0]
+      : null
+    if (existing && !targetStudentId.value && (!existing.can_evaluate || !existing.evaluation_subject ||
+        existing.evaluations?.some(e => e.teacher_id === auth.user?.id))) {
+      uni.showToast({ title: '请从填写状态查询中查看本人科目和已有评定', icon: 'none' })
+      return
+    }
     const report = existing && evaluationRole.value === 'head_teacher'
       ? await updateMonthlyReport(existing.id, { final_content: payload.final_content })
-      : existing && (evaluationRole.value === 'subject_teacher' || !existing.can_manage)
+      : existing && evaluationRole.value === 'subject_teacher'
       ? await saveMonthlyEvaluation(existing.id, { content: payload.final_content })
       : await createMonthlyReport(payload)
     uni.showToast({ title: '评定已保存', icon: 'success' })

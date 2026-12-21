@@ -6,7 +6,7 @@
         <h1>月度评定与学科评价</h1>
         <p>为对应学生填写所带学科的总结、问题、计划；德育由班主任填写。</p>
       </div>
-      <el-button type="primary" @click="openCreate">填写本月评定</el-button>
+      <el-button type="primary" @click="openCreate">填写上月评定</el-button>
       <el-button :icon="Refresh" :loading="loading" @click="refreshPage">刷新</el-button>
     </header>
 
@@ -48,10 +48,11 @@
       <el-form label-position="top">
         <el-form-item label="班级"><el-select v-model="form.class_id" @change="changeClass"><el-option v-for="c in teachingClasses" :key="c.id" :label="c.name" :value="c.id" /></el-select></el-form-item>
         <el-form-item label="学生"><el-select v-model="form.student_id" filterable><el-option v-for="s in students" :key="s.id" :label="s.name" :value="s.id" /></el-select></el-form-item>
-        <el-form-item label="月份"><el-date-picker v-model="form.month_label" type="month" value-format="YYYY-MM" /></el-form-item>
-        <MonthlyReviewForm v-model="form.final_content" :limit="600" :disabled="saving" />
+        <el-form-item label="评定月份">{{ form.month_label }}（上月）</el-form-item>
+        <el-alert v-if="blocked" :title="blocked" type="info" :closable="false" />
+        <MonthlyReviewForm v-else v-model="form.final_content" :limit="600" :disabled="saving" />
       </el-form>
-      <template #footer><el-button :disabled="saving" @click="creating = false">取消</el-button><el-button type="primary" :loading="saving" @click="submitCreate">保存学科评定</el-button></template>
+      <template #footer><el-button :disabled="saving" @click="creating = false">取消</el-button><el-button type="primary" :loading="saving" :disabled="!!blocked" @click="submitCreate">保存学科评定</el-button></template>
     </el-dialog>
   </section>
 </template>
@@ -66,7 +67,7 @@ import MonthlyReviewForm from '../../components/MonthlyReviewForm.vue'
 import { completeReview, reviewError } from '../../utils/monthlyReview'
 import { ElMessage } from 'element-plus'
 import { listClasses, listStudents } from '../../api/classes'
-import { createMonthlyReport, listMonthlyReports, saveMonthlyEvaluation } from '../../api/monthlyReports'
+import { getCreationPeriod, creationBlock, createMonthlyReport, listMonthlyReports, saveMonthlyEvaluation } from '../../api/monthlyReports'
 
 const auth = useAuthStore()
 const canQueryWriting = ['teacher', 'subject_teacher'].includes(auth.role)
@@ -80,24 +81,30 @@ async function changeClass() {
   form.value.student_id = null
   students.value = form.value.class_id ? await listStudents(form.value.class_id) : []
 }
+const period = ref(null)
+const blocked = computed(() => creationBlock(period.value, form.value.class_id, 'subject_teacher'))
 async function openCreate() {
-  const now = new Date()
+  period.value = await getCreationPeriod()
   const defaultClass = teachingClasses.value.some(c => c.id === filters.value.class_id)
     ? filters.value.class_id : teachingClasses.value[0]?.id
-  form.value = { class_id: defaultClass || null, student_id: null, month_label: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`, final_content: '' }
+  form.value = { class_id: defaultClass || null, student_id: null, month_label: period.value.report_month, evaluation_role: 'subject_teacher', final_content: '' }
   await changeClass()
   creating.value = true
 }
 async function submitCreate() {
-  if (saving.value) return
+  if (saving.value || blocked.value) return
   if (!form.value.student_id || !form.value.month_label || !completeReview(form.value.final_content)) {
-    ElMessage.warning(!form.value.student_id || !form.value.month_label ? '请选择学生、月份' : reviewError(form.value.final_content))
+    ElMessage.warning(!form.value.student_id || !form.value.month_label ? '请选择学生' : reviewError(form.value.final_content))
     return
   }
   saving.value = true
   try {
     const existing = (await listMonthlyReports({ class_id: form.value.class_id, student_id: form.value.student_id, month_label: form.value.month_label }))[0]
     if (existing) {
+      if (!existing.can_evaluate || !existing.evaluation_subject || existing.evaluations?.some(e => e.teacher_id === auth.user?.id)) {
+        ElMessage.warning('请从填写状态查询中查看本人负责的科目和已有评定')
+        return
+      }
       await saveMonthlyEvaluation(existing.id, { content: form.value.final_content })
     } else {
       await createMonthlyReport(form.value)

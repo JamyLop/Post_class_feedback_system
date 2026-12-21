@@ -1,5 +1,5 @@
 <template>
-  <section class="page supervision-page">
+  <section ref="page" class="page supervision-page">
     <header class="page-head">
       <div>
         <div class="scope-badges">
@@ -115,8 +115,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, inject, nextTick, onMounted, ref, toRefs, watch } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { getCaseProgress, listStudentCases } from '../../api/studentCases'
 import { listClasses } from '../../api/classes'
 import EChart from '../../components/EChart.vue'
@@ -128,11 +128,12 @@ function goDetail(row) {
 }
 
 const loading = ref(false), rows = ref([]), progress = ref({}), classes = ref([])
-const filterStage = ref('')
-const filterGrade = ref('')
-const filterClassId = ref(null)
-const filterStatus = ref('')
-const keyword = ref('')
+const page = ref(null)
+const { filterStage, filterGrade, filterClassId, filterStatus, keyword, scrollTop } = toRefs(inject('caseSupervisionState'))
+
+onBeforeRouteLeave((to) => {
+  scrollTop.value = to.path.startsWith('/admin/cases/') ? page.value.closest('.workspace').scrollTop : 0
+})
 
 const cards = computed(() => [
   { key: 'total', label: '总案数', tone: 'tone-primary' },
@@ -281,7 +282,12 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  // 滚动容器在工作台内，等表格重新渲染后才能回到原来的学生位置。
+  await nextTick()
+  page.value?.closest('.workspace')?.scrollTo({ top: scrollTop.value })
+})
 </script>
 
 <style scoped>

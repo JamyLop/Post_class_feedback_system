@@ -12,6 +12,7 @@ from sqlalchemy import and_, or_
 
 from app.auth.deps import get_current_user, require_roles
 from app.core.database import get_db
+from app.services.monthly_sms_schedule import management_info, period_info, start_writing, writing_block, writing_scope
 from app.services.monthly_writing import (
     historic_content, resolve_evaluation_role, transferred_reports, writing_rows,
 )
@@ -36,6 +37,7 @@ from app.models.monthly_report import (
 from app.models.student_case import StudentCase, SubjectPlan
 from app.models.user import (
     ROLE_ADMIN,
+    ROLE_DEYU_DIRECTOR,
     ROLE_PARENT,
     ROLE_STUDENT,
     ROLE_SUBJECT_TEACHER,
@@ -50,6 +52,7 @@ from app.schemas.monthly_report import (
     MonthlyReportUpdateIn,
     MonthlyReportMonthIn,
     MonthlyWritingStatusOut,
+    MonthlyWritingStartIn,
 )
 
 router = APIRouter(prefix="/monthly-reports", tags=["monthly-reports"])
@@ -66,7 +69,13 @@ def _month_bounds(label: str) -> tuple[date, date]:
         raise HTTPException(status_code=400, detail="month_label 需为 YYYY-MM 格式")
 
 
-def _enrich(row: MonthlyReport, db: Session, user: User) -> dict:
+def _require_open(db, user, label, class_id, role):
+    reason = writing_block(period_info(db, user), label, role, db.get(Class, class_id).education_stage, class_id)
+    if reason:
+        raise HTTPException(409, reason)
+
+
+def _enrich(row: MonthlyReport, db: Session, user: User, period=None) -> dict:
     data = MonthlyReportOut.model_validate(row).model_dump()
     if row.status == MONTHLY_STATUS_PUBLISHED:
         # 已发布补充报告展示发布时冻结的原班未发布评价，不改动原报告。
@@ -76,10 +85,14 @@ def _enrich(row: MonthlyReport, db: Session, user: User) -> dict:
     data["student_name"] = stu.name if stu else None
     data["class_name"] = cls.name if cls else None
     role_subject = _evaluation_role(db, row, user)
-    data["can_evaluate"] = role_subject is not None
+    period = period or period_info(db, user)
+    stage = cls.education_stage if cls else None
+    data["can_evaluate"] = role_subject is not None and not writing_block(
+        period, row.month_label, role_subject[0], stage, row.class_id)
     data["evaluation_subject"] = role_subject[1] if role_subject else ""
     frozen = frozen_report_context(db, row) is not None
-    data["can_manage"] = not frozen and _is_head_teacher(db, row.class_id, user)
+    data["can_manage"] = (not frozen and _is_head_teacher(db, row.class_id, user)
+                          and not writing_block(period, row.month_label, MONTHLY_EVAL_ROLE_HEAD, stage, row.class_id))
     data["can_publish"] = not frozen and (data["can_manage"] or user.role == ROLE_ADMIN)
     return data
 
@@ -182,6 +195,46 @@ def _require_unfrozen(db, report):
     if frozen_report_context(db, report) is not None:
         raise HTTPException(409, "该月评已作为调班前的历史记录保留，仅可查看")
 
+
+def _lock_report(db, report_id, user):
+    _report_access(db, report_id, user)
+    # 管理员可能正在调整评定月份，拿锁后以最新记录判断填写权限。
+    row = db.query(MonthlyReport).filter_by(id=report_id).populate_existing().with_for_update().first()
+    if row is None:
+        raise HTTPException(404, "月度评定不存在")
+    _require_unfrozen(db, row)
+    return row
+
+
+@router.get("/writing-period")
+def get_period(manage: bool = False, db: Session = Depends(get_db), user: User = Depends(require_roles(
+    [ROLE_TEACHER, ROLE_SUBJECT_TEACHER, ROLE_DEYU_DIRECTOR, ROLE_ADMIN],
+))):
+    if manage:
+        return management_info(db, user)
+    period = period_info(db, user)
+    opened = period.pop("opened")
+    if user.role in (ROLE_TEACHER, ROLE_SUBJECT_TEACHER):
+        heads = {c.id for c in db.query(Class.id).filter_by(teacher_id=user.id)}
+        heads.update(r.class_id for r in db.query(ClassTeacher.class_id).filter_by(
+            teacher_id=user.id, role="head_teacher"))
+        classes = db.query(Class.id, Class.name, Class.education_stage).filter(
+            Class.id.in_(heads | _subject_teacher_class_ids(db, user)))
+        period["classes"] = {
+            cid: dict(name=name, head=cid in heads, subject_scope=writing_scope(MONTHLY_EVAL_ROLE_SUBJECT, stage),
+                      opened=[scope for scope in ("德育", writing_scope(MONTHLY_EVAL_ROLE_SUBJECT, stage))
+                              if (scope, cid) in opened])
+            for cid, name, stage in classes
+        }
+    return period
+
+
+@router.post("/writing-period/start")
+def begin_period(body: MonthlyWritingStartIn, db: Session = Depends(get_db),
+                 user: User = Depends(require_roles([ROLE_SUBJECT_TEACHER, ROLE_DEYU_DIRECTOR]))):
+    return start_writing(db, user, body.report_month, body.scope, body.class_ids)
+
+
 @router.post("/generate")
 def generate_monthly(user: User = Depends(_manager)):
     # 老客户端必须升级，不能继续触发 AI 或覆盖教师已保存的正文。
@@ -210,6 +263,7 @@ def create_monthly(
     if role_subject is None:
         raise HTTPException(status_code=403, detail="仅对应任课老师或本班班主任可填写")
     period_start, period_end = _month_bounds(body.month_label)
+    _require_open(db, user, body.month_label, body.class_id, role_subject[0])
     period_members, _ = historical_roster(db, body.month_label, {body.class_id}, body.student_id)
     if not period_members:
         transfers = db.query(ClassTransferItem).filter_by(student_id=body.student_id).all()
@@ -317,7 +371,8 @@ def list_reports(
     if status:
         q = q.filter(MonthlyReport.status == status)
     rows = q.order_by(MonthlyReport.month_label.desc(), MonthlyReport.created_at.desc()).offset(offset).limit(limit).all()
-    result = [_enrich(r, db, user) for r in rows]
+    period = period_info(db, user)
+    result = [_enrich(r, db, user, period) for r in rows]
     content = f"{rows[0].month_label} 月度评定" if month_label and rows else "月度评定列表"
     record_family_list(db, user, result, offset, content)
     return result
@@ -350,6 +405,14 @@ def writing_status(
         db, month_label, allowed, viewer=None if is_admin or is_supervision else user,
         student_id=student_id, keyword=keyword,
     )
+    if not is_admin and not is_supervision:
+        period = period_info(db, user)
+        stages = dict(db.query(Class.id, Class.education_stage).filter(Class.id.in_(allowed)).all())
+        for row in rows:
+            if row["can_edit"]:
+                reason = writing_block(period, month_label, row["teacher_role"], stages.get(row["class_id"]), row["class_id"])
+                if reason:
+                    row.update(can_edit=False, blocked_reason=reason)
     written = sum(r["writing_status"] == "written" for r in rows)
     total = len(rows)
     selected = [r for r in rows if writing_status is None or r["writing_status"] == writing_status]
@@ -451,9 +514,9 @@ def change_report_month(
 
 @router.put("/{report_id}", response_model=MonthlyReportOut)
 def update_report(report_id: int, body: MonthlyReportUpdateIn, db: Session = Depends(get_db), user: User = Depends(_manager)):
-    r = _report_access(db, report_id, user)
-    _require_unfrozen(db, r)
+    r = _lock_report(db, report_id, user)
     _require_manager(db, r.class_id, user)
+    _require_open(db, user, r.month_label, r.class_id, MONTHLY_EVAL_ROLE_HEAD)
     if historic_content(transferred_reports(db, r.student_id, r.class_id, r.month_label), MONTHLY_EVAL_ROLE_HEAD, "德育"):
         raise HTTPException(409, "该学生本月德育评定已由原班填写")
     # 旧的失败/排队记录可由教师接手，保存后进入待发布状态。
@@ -475,11 +538,10 @@ def update_report(report_id: int, body: MonthlyReportUpdateIn, db: Session = Dep
 
 @router.post("/{report_id}/publish", response_model=MonthlyReportOut)
 def publish_report(report_id: int, db: Session = Depends(get_db), user: User = Depends(_manager)):
-    _report_access(db, report_id, user)
-    r = db.query(MonthlyReport).filter_by(id=report_id).with_for_update().one()
-    _require_unfrozen(db, r)
+    r = _lock_report(db, report_id, user)
     if user.role != ROLE_ADMIN:
         _require_manager(db, r.class_id, user)
+        _require_open(db, user, r.month_label, r.class_id, MONTHLY_EVAL_ROLE_HEAD)
     if r.status != MONTHLY_STATUS_GENERATED:
         raise HTTPException(status_code=409, detail="只有待发布的月度评定可以发布")
     history = transferred_reports(db, r.student_id, r.class_id, r.month_label)
@@ -547,6 +609,7 @@ def save_evaluation(
     if role_subject is None:
         raise HTTPException(status_code=403, detail="仅本班班主任和所带学科老师可评价")
     role, subject = role_subject
+    _require_open(db, user, row.month_label, row.class_id, role)
     history = transferred_reports(db, row.student_id, row.class_id, row.month_label)
     if role == MONTHLY_EVAL_ROLE_HEAD:
         if historic_content(history, role, "德育"):
@@ -575,10 +638,10 @@ def save_evaluation(
 
 @router.delete("/{report_id}")
 def delete_report(report_id: int, db: Session = Depends(get_db), user: User = Depends(_manager)):
-    r = _report_access(db, report_id, user)
-    _require_unfrozen(db, r)
+    r = _lock_report(db, report_id, user)
     if user.role != ROLE_ADMIN:
         _require_manager(db, r.class_id, user)
+        _require_open(db, user, r.month_label, r.class_id, MONTHLY_EVAL_ROLE_HEAD)
     db.delete(r)
     db.commit()
     return {"ok": True}

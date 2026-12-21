@@ -85,7 +85,9 @@ from app.services.student_case_service import (
     transition_case,
     verify_case_membership,
 )
-from app.services.case_export import build_case_export_bytes  # 导出模板变更后触发服务热重载
+from app.services.case_export import build_case_export_bytes
+from app.services.case_monthly_export import case_monthly_comments
+from app.services.subject_plan_display import serialize_subject_plans
 
 router = APIRouter(prefix="/student-cases", tags=["student-cases"])
 # 校长 + 德育主任 + 班主任 + 咨询老师 + 任课老师均可查看督查进度；仅班主任可写
@@ -128,7 +130,7 @@ def _enrich_checkin_attachments(checkins: list[TaskCheckin]) -> list[TaskCheckin
     return checkins
 
 
-def _detail(db: Session, case: StudentCase, user: User) -> dict:
+def _detail(db: Session, case: StudentCase, user: User, *, include_history: bool = True) -> dict:
     tasks = db.query(CaseTask).filter_by(student_case_id=case.id).order_by(CaseTask.due_on).all()
     task_ids = [task.id for task in tasks]
     profile = db.query(CaseStudentProfile).filter_by(student_case_id=case.id).first()
@@ -264,7 +266,7 @@ def _detail(db: Session, case: StudentCase, user: User) -> dict:
                 .order_by(TaskCheckin.checked_in_at.desc())
                 .all()
             )
-            if task_ids
+            if include_history and task_ids
             else []
         ),
     }
@@ -282,7 +284,7 @@ def _detail(db: Session, case: StudentCase, user: User) -> dict:
             User.status == "active",
         ).order_by(ClassTeacher.subject, User.id).all()
     ] if result["can_manage"] and case.class_id is not None else []
-    if review_query is not None:
+    if include_history and review_query is not None:
         result["reviews"] = review_query.order_by(CaseReview.reviewed_at.desc()).all()
     return result
 
@@ -650,8 +652,6 @@ def get_student_case(
 ):
     case = require_case_access(db, case_id, user)
     detail = _detail(db, case, user)
-    from app.services.subject_plan_display import serialize_subject_plans
-
     detail["subject_plans"] = serialize_subject_plans(db, case, detail["subject_plans"])
     if user.role in (ROLE_PARENT, ROLE_STUDENT):
         # 提交访问流水会过期 ORM 实例；先保留已脱敏、已补齐附件链接的响应。
@@ -670,36 +670,30 @@ def export_student_case(
 ):
     # 导出权限与查看一致：家长仅可见已确认版本，班主任/管理员可见全部
     case = require_case_access(db, case_id, user)
-    detail = _detail(db, case, user)
-    student = db.get(User, case.student_id)
-    cls = db.get(Class, case.class_id) if case.class_id is not None else None
+    detail = _detail(db, case, user, include_history=False)
     cycle = db.get(CaseCycle, case.cycle_id)
-    # 正式版式需要档案与教师姓名（档案取 _detail 已脱敏/兜底后的展示版，保证无档案时也能导出）
-    teacher_ids = {p.teacher_id for p in detail["subject_plans"] if getattr(p, "teacher_id", None)}
-    teacher_names: dict[int, str] = {}
-    if teacher_ids:
-        for u in db.query(User).filter(User.id.in_(teacher_ids)).all():
-            teacher_names[u.id] = u.name
+    # 复用详情页的脱敏档案、班级及逐科任课姓名，历史班主任占位账号不能作为授课人。
+    student_name = (detail["student_name"] or "").strip() or "学生"
+    plans = serialize_subject_plans(db, case, detail["subject_plans"])
     data = build_case_export_bytes(
         case=case,
-        student_name=student.name if student else f"学生#{case.student_id}",
-        class_name=cls.name if cls else "未分班",
+        student_name=student_name,
+        class_name=detail["class_name"] or "未分班",
         cycle_name=cycle.name if cycle else "",
-        subject_plans=detail["subject_plans"],
+        education_stage=detail["education_stage"],
+        subject_plans=[SubjectPlanOut.model_validate(plan) for plan in plans],
         tasks=detail["tasks"],
-        checkins=detail["task_checkins"],
-        reviews=detail["reviews"],
+        monthly_comments=case_monthly_comments(db, case, cycle, user),
         cycle=cycle,
         profile=detail.get("student_profile"),
         goals=detail["goals"],
         guardians=detail["guardian_accounts"],
-        teacher_names=teacher_names,
     )
     audit(db, user.id, "case.export", "student_case", case.id, case.id, {"version": case.version, "status": case.status})
     record_family_access(db, user, "view", f"导出学生档案 #{case.id} · 第{case.version}版",
                          student_id=case.student_id, student_name=detail["student_name"], commit=False)
     db.commit()
-    filename = f"{student.name if student else case.student_id}_一生一案_V{case.version}_全铺满封面_{datetime.now(timezone.utc).strftime('%Y%m%d')}.docx"
+    filename = f"{student_name}_一生一案_V{case.version}.docx"
     return StreamingResponse(
         iter([data]),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -707,7 +701,7 @@ def export_student_case(
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}; filename=\"export.docx\"",
             "X-Case-Version": str(case.version),
             "X-Case-Status": case.status,
-            "X-Case-Export-Implementation": "docx-cover-full-bleed-v2",
+            "X-Case-Export-Implementation": "docx-case-v3",
         },
     )
 

@@ -6,6 +6,7 @@
     <view v-if="error"><text>{{ error }}</text><button size="mini" @click="load">重新加载</button></view>
     <text v-else-if="loading">加载中…</text>
     <template v-else-if="allowed">
+      <MonthlyWritingStart />
       <view class="tabs"><button size="mini" :class="{ active: tab === 'writing' }" @click="tab = 'writing'">评定填写状态</button><button size="mini" :class="{ active: tab === 'exams' }" @click="tab = 'exams'">月考成绩</button></view>
       <MonthlyWritingStatus v-if="tab === 'writing'" :classes="classes" scope="supervision" />
       <MonthlyExamOverview v-else :classes="classes" scope="supervision" />
@@ -13,6 +14,7 @@
   </view>
 </template>
 <script setup>
+import MonthlyWritingStart from '../../components/MonthlyWritingStart.vue'
 import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { useAuthStore } from '../../stores/auth'

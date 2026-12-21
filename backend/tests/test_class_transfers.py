@@ -201,7 +201,7 @@ def test_published_history_read_only_for_both_heads(client, auth, transfer_roste
     assert repeat.status_code == 409
 
 
-def test_previous_month_missing_work_follows_current_teacher(client, auth, db, seed_users, transfer_roster):
+def test_previous_month_missing_work_follows_current_teacher(client, auth, db, seed_users, transfer_roster, open_monthly_period):
     r = transfer_roster
     response, _ = commit(client, auth("admin"), rows_for(r, "student1", "student2"))
     assert response.status_code == 200, response.text
@@ -224,7 +224,7 @@ def test_previous_month_missing_work_follows_current_teacher(client, auth, db, s
 
 
 @pytest.mark.parametrize("old_status", ["generated", "published"])
-def test_previous_partial_report_preserves_existing_content(client, auth, db, seed_users, transfer_roster, old_status):
+def test_previous_partial_report_preserves_existing_content(client, auth, db, seed_users, transfer_roster, old_status, open_monthly_period):
     r = transfer_roster
     old = MonthlyReport(student_id=seed_users["student2"], class_id=r["source"], student_case_id=r["cases"][1],
         month_label="2026-09", period_start=date(2026, 9, 1), period_end=date(2026, 9, 30),

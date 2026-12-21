@@ -31,7 +31,7 @@
       <MonthlyReviewForm v-model="editContent" :disabled="saving" />
         </view>
         <view v-else class="content-area">
-          <text class="content-text">{{ report.final_content || '请点击编辑填写评定内容' }}</text>
+          <text class="content-text">{{ report.final_content || (canManage ? '请点击编辑填写评定内容' : '暂无德育评定') }}</text>
         </view>
       </view>
 

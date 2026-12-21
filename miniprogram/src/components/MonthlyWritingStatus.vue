@@ -7,11 +7,12 @@
     </view>
     <view v-if="!selectedStudent" class="query-filters">
       <view class="field"><text>班级</text><picker :range="classNames" :value="classIndex" @change="changeClass"><view class="picker">{{ classNames[classIndex] }} ▾</view></picker></view>
-      <view class="field"><text>月份</text><picker mode="date" fields="month" :value="month" @change="changeMonth"><view class="picker">{{ month }} ▾</view></picker></view>
+      <view class="field"><text>月份</text><view v-if="fixedMonth" class="picker">{{ month }}</view><picker v-else mode="date" fields="month" :value="month" @change="changeMonth"><view class="picker">{{ month }} ▾</view></picker></view>
       <view class="field"><text>填写状态</text><picker :range="statusNames" :value="statusIndex" @change="changeStatus"><view class="picker">{{ statusNames[statusIndex] }} ▾</view></picker></view>
     </view>
     <view v-if="!selectedStudent" class="search"><input v-model="keyword" placeholder="搜索学生" confirm-type="search" @confirm="query" /><button size="mini" :disabled="loading" @click="query">查询</button></view>
-    <text class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${selectedStudent.month_label}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</text>
+    <text class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</text>
+    <text v-if="fixedMonth && period" class="note">{{ classPeriodHint(period, selectedStudent?.class_id || classes[classIndex - 1]?.id) }}</text>
     <view v-if="error" class="message"><text>填写状态加载失败</text><button size="mini" @click="load">重试</button></view>
     <template v-else>
       <text class="counts">{{ selectedStudent ? '' : `共 ${result.student_total} 名学生 · ` }}共 {{ result.total }} 项 · 已填写 {{ result.written }} 项 · 未填写 {{ result.unwritten }} 项</text>
@@ -30,9 +31,10 @@
         <view v-for="row in result.items" :key="`${row.class_id}-${row.student_id}-${row.teacher_role}-${row.teacher_id}-${row.subject}`" class="result-row">
           <view class="student-info">
             <view class="row-title"><text class="name">{{ row.subject }}</text><text class="tag" :class="{ written: row.writing_status === 'written' }">{{ row.writing_status === 'written' ? '已填写' : '未填写' }}</text></view>
+            <text v-if="row.blocked_reason" class="meta">{{ row.blocked_reason }}</text>
             <text class="meta">{{ row.assignment_required ? `${row.teacher_name} · 待关联账号` : `${row.teacher_name || (row.teacher_role === 'head_teacher' ? '班主任' : '任课老师')}填写${row.can_edit === false ? ' · 仅查看' : ''}` }}</text>
           </view>
-          <button size="mini" class="write-button" :disabled="row.can_edit === false && row.writing_status !== 'written'" @click="openRow(row)">{{ row.assignment_required ? '待确认老师' : row.can_edit === false ? (row.writing_status === 'written' ? '查看评定' : '待老师填写') : (row.writing_status === 'written' ? '查看 / 修改' : '去填写') }}</button>
+          <button size="mini" class="write-button" :disabled="row.can_edit === false && row.writing_status !== 'written'" @click="openRow(row)">{{ row.assignment_required ? '待确认老师' : row.can_edit === false ? (row.writing_status === 'written' ? '查看评定' : row.blocked_reason ? '暂不可填' : '待老师填写') : (row.writing_status === 'written' ? '查看 / 修改' : '去填写') }}</button>
         </view>
       </view>
       <view v-if="pageTotal > 50" class="pagination"><button size="mini" :disabled="page === 1 || loading" @click="turnPage(-1)">上一页</button><text>{{ page }} / {{ Math.ceil(pageTotal / 50) }}</text><button size="mini" :disabled="page * 50 >= pageTotal || loading" @click="turnPage(1)">下一页</button></view>
@@ -42,14 +44,16 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { listMonthlyWritingStatus } from '../api/monthlyReports'
+import { classPeriodHint, getWritingPeriod, listMonthlyWritingStatus } from '../api/monthlyReports'
 import { useAuthStore } from '../stores/auth'
 const auth = useAuthStore()
 const props = defineProps({ classes: { type: Array, default: () => [] }, scope: { type: String, default: 'teaching' } })
 const classIndex = ref(0)
 const classNames = computed(() => ['全部班级', ...props.classes.map(c => c.name)])
-const now = new Date()
-const month = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
+const month = ref('')
+const period = ref(null)
+const fixedMonth = computed(() => props.scope === 'teaching' && auth.user?.role !== 'admin')
+
 const statusNames = ['全部学生', '有已填写项', '有未填写项']
 const statusValues = ['', 'written', 'unwritten']
 const statusIndex = ref(0)
@@ -67,6 +71,12 @@ async function load() {
   loading.value = true
   error.value = false
   try {
+    if (!month.value || fixedMonth.value) {
+      const current = await getWritingPeriod()
+      if (id !== requestId) return
+      period.value = current
+      month.value = current.report_month
+    }
     const params = { scope: props.scope, month_label: month.value, view: selectedStudent.value ? 'items' : 'students', limit: 50, offset: (page.value - 1) * 50 }
     // 微信 GET 会把 undefined 序列化为字符串，可选参数必须按需添加。
     if (selectedStudent.value) params.student_id = selectedStudent.value.student_id

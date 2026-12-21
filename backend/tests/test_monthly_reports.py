@@ -6,7 +6,7 @@ from app.models.monthly_report import MonthlyReport
 
 
 @pytest.fixture()
-def monthly_setup(db, seed_users):
+def monthly_setup(db, seed_users, open_monthly_period):
     cls = Class(name="手写评定测试班", grade="高三", teacher_id=seed_users["teacher1"])
     db.add(cls)
     db.flush()
@@ -15,6 +15,7 @@ def monthly_setup(db, seed_users):
         StudentGuardian(parent_id=seed_users["parent1"], student_id=seed_users["student1"]),
     ])
     db.commit()
+    open_monthly_period(10)
     return {"student_id": seed_users["student1"], "class_id": cls.id,
             "month_label": "2026-09", "final_content": "  本月学习习惯有进步。\n下月加强错题复盘。  "}
 
@@ -84,11 +85,12 @@ def test_old_ai_disabled_and_legacy_editable(client, auth, db, monthly_setup, le
 
 
 @pytest.mark.parametrize("role,subject", [("head_teacher", "德育"), ("subject_teacher", "数学")])
-def test_admin_moves_only_selected_subject(client, auth, db, monthly_setup, seed_users, role, subject):
+def test_admin_moves_only_selected_subject(client, auth, db, monthly_setup, seed_users, role, subject, open_monthly_period):
     from app.models.monthly_report import MonthlyReportEvaluation
     from app.models.student_case import CaseAuditLog
     teacher = auth("teacher1")
     source = client.post("/api/monthly-reports", headers=teacher, json=monthly_setup).json()
+    open_monthly_period(9)
     target_data = {**monthly_setup, "month_label": "2026-08", "final_content": "目标月德育"}
     target = client.post("/api/monthly-reports", headers=teacher, json=target_data).json()
     db.add_all([

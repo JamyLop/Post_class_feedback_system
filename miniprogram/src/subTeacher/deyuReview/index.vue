@@ -5,6 +5,7 @@
       <text class="h1">德育审查</text>
       <text class="p">班主任提交的方案在此排队，通过后进入执行</text>
     </view>
+    <MonthlyWritingStart />
 
     <view v-if="loading" class="loading-bar">
       <text class="loading-text">加载中...</text>
@@ -57,6 +58,7 @@
 </template>
 
 <script setup>
+import MonthlyWritingStart from '../../components/MonthlyWritingStart.vue'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
 import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'

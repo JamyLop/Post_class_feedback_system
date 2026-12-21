@@ -81,7 +81,7 @@
 </template>
 <script setup>
 import { ref, computed } from 'vue'
-import { onShow, onHide, onLoad } from '@dcloudio/uni-app'
+import { onShow, onHide, onLoad, onPageScroll } from '@dcloudio/uni-app'
 import { useAuthStore } from '../../stores/auth'
 import { listStudentCases, listClasses, listClassStudents, listCaseCycles, createCaseCycle, createStudentCase, addStudentsToClass, listUsers } from '../../api/studentCases'
 import { CASE_STATUS_LABELS } from '../utils/constants'
@@ -103,6 +103,10 @@ const selectedStatusLabel = computed(() => statusOptions[statusIndex.value].labe
 const visibleRows = computed(() => rows.value.filter(c => !keyword.value.trim() || (c.student_name || '').includes(keyword.value.trim())))
 const visibleStudents = computed(() => students.value.filter(s => !keyword.value.trim() || (s.name || '').includes(keyword.value.trim())))
 let requestVersion = 0
+let scrollTop = 0
+let returnScrollTop = null
+onPageScroll(event => { scrollTop = event.scrollTop })
+
 function guardRole() {
   if (!auth.isLoggedIn) { uni.reLaunch({ url: '/pages/login/index' }); return false }
   if (!['teacher', 'deyu_director', 'admin', 'subject_teacher'].includes(auth.role)) { uni.reLaunch({ url: '/pages/index/index' }); return false }
@@ -110,9 +114,11 @@ function guardRole() {
   if (checkinMode.value && auth.role !== 'teacher') checkinMode.value = false
   return true
 }
-async function refresh() {
+async function refresh({ keepList = false } = {}) {
   const version = ++requestVersion
-  loading.value = true; error.value = ''
+  // 返回档案列表时保留现有内容，避免加载占位把长列表压缩到一屏。
+  loading.value = !keepList
+  error.value = ''
   const params = {}
   if (selectedClassId.value) params.class_id = selectedClassId.value
   if (selectedStatus.value) params.status = selectedStatus.value
@@ -129,7 +135,13 @@ async function refresh() {
 function onClassChange(e) { selectedClassId.value = classOptions.value[Number(e.detail.value)]?.id || null; showStudents.value = false; refresh() }
 function onStatusChange(e) { selectedStatus.value = statusOptions[Number(e.detail.value)]?.value || null; refresh() }
 function resetFilters() { keyword.value = ''; selectedClassId.value = null; selectedStatus.value = null; showStudents.value = false; refresh() }
-function openDetail(id) { uni.navigateTo({ url: checkinMode.value ? `/subTeacher/checkin/index?caseId=${id}` : `/subTeacher/caseDetail/index?id=${id}` }) }
+function openDetail(id) {
+  returnScrollTop = checkinMode.value ? null : scrollTop
+  uni.navigateTo({
+    url: checkinMode.value ? `/subTeacher/checkin/index?caseId=${id}` : `/subTeacher/caseDetail/index?id=${id}`,
+    fail: () => { returnScrollTop = null },
+  })
+}
 function openStudentCases(student) {
   const matched = rows.value.filter(c => c.student_id === student.id)
   if (matched.length === 1) openDetail(matched[0].id)
@@ -226,7 +238,15 @@ async function submitCreate() {
 }
 onLoad(options => { checkinMode.value = options.action === 'checkin' })
 const assignmentReminders = ref(null)
-onShow(() => { if (guardRole()) { refresh(); assignmentReminders.value?.resume() } })
+onShow(() => {
+  if (!guardRole()) return
+  const top = returnScrollTop
+  returnScrollTop = null
+  // 只在返回时定位一次，慢请求完成后不能把已继续浏览的人拉回旧位置。
+  if (top > 0) uni.pageScrollTo({ scrollTop: top, duration: 0 })
+  refresh({ keepList: top !== null })
+  assignmentReminders.value?.resume()
+})
 onHide(() => assignmentReminders.value?.pause())
 </script>
 <style scoped>

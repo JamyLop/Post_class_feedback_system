@@ -27,7 +27,7 @@
           </el-menu-item>
           <el-menu-item index="/subject/timetable">
             <el-icon><Calendar /></el-icon>
-            <span>我的课表</span>
+            <span>{{ auth.user?.supervisor_stage ? '学段排课与我的课表' : '我的课表' }}</span>
           </el-menu-item>
         </el-menu>
       </el-scrollbar>

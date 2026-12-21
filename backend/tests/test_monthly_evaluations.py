@@ -8,6 +8,9 @@ from app.models.monthly_report import MonthlyReportEvaluation
 from app.models.user import ROLE_SUBJECT_TEACHER, User
 
 
+pytestmark = pytest.mark.usefixtures("open_monthly_period")
+
+
 def _setup(db, seed_users):
     subject = User(username="subject1", name="数学老师", role=ROLE_SUBJECT_TEACHER,
                    password_hash=hash_password("test123456"), subject="数学")
@@ -34,6 +37,10 @@ def _setup(db, seed_users):
         db.flush()
         for course in ("数学", "德育"):
             db.add(SubjectPlan(student_case_id=case.id, subject=course, teacher_id=owner))
+    from app.models.monthly_sms import MonthlyWritingStart
+    for scope in ("高中学科", "德育"):
+        db.add(MonthlyWritingStart(month=date(2026, 10, 1), scope=scope, batch_no=1,
+                                   class_ids=[cls.id, other.id], started_by=1, first_daily=date(2026, 10, 5)))
     db.commit()
     return subject, cls, other
 
@@ -89,7 +96,7 @@ def test_subject_teacher_reads_own_class_and_evaluates_independently(client, aut
         assert got.json()["can_evaluate"] is False
 
 
-def test_subject_teacher_scope_and_validation(client, auth, db, seed_users):
+def test_subject_teacher_scope_and_validation(client, auth, db, seed_users, open_monthly_period):
     _, cls, other = _setup(db, seed_users)
     report = _create_report(client, auth, cls, seed_users["student1"])
     other_report = _create_report(client, auth, other, seed_users["student2"], teacher="teacher2")
@@ -110,6 +117,7 @@ def test_subject_teacher_scope_and_validation(client, auth, db, seed_users):
         assert r.status_code == 422, r.text
     assert client.put("/api/monthly-reports/999999/evaluation",
                       headers=auth("subject1"), json={"content": "评价"}).status_code == 404
+    open_monthly_period(11)
     # 任课老师能独立新建学科评定，但不能修改/发布/删除德育定稿
     assert client.post("/api/monthly-reports", headers=auth("subject1"), json={
         "student_id": seed_users["student1"], "class_id": cls.id,
@@ -212,7 +220,7 @@ def test_head_placeholder_does_not_block_class_subject_teacher(client, auth, db,
                        teacher_id=seed_users["teacher1"], teacher_name=legacy_name))
     db.commit()
     payload = {"student_id": seed_users["student1"], "class_id": cls.id,
-               "student_case_id": case.id, "month_label": "2026-10", "final_content": "数学评价"}
+               "student_case_id": case.id, "month_label": "2026-09", "final_content": "数学评价"}
     result = client.post("/api/monthly-reports", headers=auth("subject1"), json=payload)
     assert result.status_code == 200, result.text
     report = result.json()
@@ -228,7 +236,7 @@ def test_head_placeholder_does_not_block_class_subject_teacher(client, auth, db,
 
 def test_subject_can_start_report_before_head_teacher(client, auth, db, seed_users):
     _, cls, _ = _setup(db, seed_users)
-    payload = {"student_id": seed_users["student1"], "class_id": cls.id, "month_label": "2026-10", "final_content": f"【总结】\n{'进步' * 25}\n\n【问题】\n{'计算' * 25}\n\n【计划】\n练习"}
+    payload = {"student_id": seed_users["student1"], "class_id": cls.id, "month_label": "2026-09", "final_content": f"【总结】\n{'进步' * 25}\n\n【问题】\n{'计算' * 25}\n\n【计划】\n练习"}
     first = client.post("/api/monthly-reports", headers=auth("subject1"), json=payload)
     assert first.status_code == 200, first.text
     row = first.json()

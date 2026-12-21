@@ -99,7 +99,8 @@ def test_supervisor_stage_scope_and_read_only(client, auth, db, supervision_data
 
 
 @pytest.mark.parametrize("stage", ["初中", "高中"])
-def test_supervisor_teaching_progress_only_counts_own_subjects(client, auth, db, supervision_data, stage):
+def test_supervisor_teaching_progress_only_counts_own_subjects(client, auth, db, supervision_data, stage, open_monthly_period):
+    open_monthly_period(11)
     data = supervision_data
     manager = db.get(User, data["manager"])
     manager.supervisor_stage = stage

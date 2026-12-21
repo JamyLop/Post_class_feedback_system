@@ -4,6 +4,7 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button @click="load">重新加载</el-button></el-alert>
     <el-skeleton v-else-if="loading" :rows="5" animated />
     <template v-else-if="allowed">
+      <MonthlyWritingStart />
       <el-tabs v-model="tab"><el-tab-pane label="月度评定填写状态" name="writing" /><el-tab-pane label="月考成绩" name="exams" /></el-tabs>
       <MonthlyWritingStatus v-if="tab === 'writing'" :classes="classes" scope="supervision" />
       <MonthlyExamOverview v-else :classes="classes" scope="supervision" />
@@ -11,6 +12,7 @@
   </section>
 </template>
 <script setup>
+import MonthlyWritingStart from '../../components/MonthlyWritingStart.vue'
 import { onMounted, ref } from 'vue'
 import { useAuthStore } from '../../stores/auth'
 import { listSupervisionClasses } from '../../api/users'

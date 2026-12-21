@@ -1,31 +1,28 @@
-"""一生一案导出 · 正式数据版式
-
-不沿用旧 4 列窄表，改为贴合当前正式模型的分节结构：
-  封面 / 档案信息(含入学成绩、家长、健康) / 总览(总体问题·升学目标·当前状态)
-  / 学科方案(每科：诊断归因·目标强化·任务清单·执行记录·督查) / 附录(版本/说明)
-
-版式目标：A4、2cm 边距、微软雅黑、可扫读、表头浅色、长文本不挤压。
-"""
+"""一生一案 Word 导出。支持学校底稿及不依赖外部资源的 A4 版式。"""
 
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import re
 from io import BytesIO
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 from app.models.student_case import CaseCycle, CaseReview, CaseTask, StudentCase, SubjectPlan, TaskCheckin
+
+if TYPE_CHECKING:
+    from app.services.case_monthly_export import MonthlyComment
 
 SUBJECT_ORDER = ["语文", "数学", "英语", "物理", "化学", "生物", "政治", "历史", "地理", "德育"]
 
@@ -39,18 +36,15 @@ STATUS_LABEL = {
     "archived": "已归档",
 }
 
-# 品牌色：与前端一致的克制配色
+SCHOOL_NAME = "易飞特菁英全日制学校"
+SCHOOL_TZ = timezone(timedelta(hours=8))
 NAVY = RGBColor(0x1B, 0x2F, 0x4A)
-NAVY_LIGHT = "1B2F4A"
-NAVY_HEX = "1B2F4A"
 ACCENT = RGBColor(0x2F, 0x6F, 0xED)
 MUTED = RGBColor(0x64, 0x74, 0x8B)
 BORDER_COLOR = "E2E8F0"
 HEADER_FILL = "F1F5F9"
 HEADER_FILL_DARK = "1E3A5F"
-LIGHT_FILL = "F8FAFC"
 
-TEMPLATE_COVER = Path(__file__).resolve().parents[3] / "docx" / "一生一案" / "导出模板" / "封面.docx"
 # 用户确认的正式导出底稿。缺失时才退回旧版程序化版式，避免部署漏带模板时导出中断。
 CASE_EXPORT_TEMPLATE = Path(__file__).resolve().parents[3] / "docx" / "一生一案" / "导出模板" / "一生一案_导出模板.docx"
 COVER_IMAGE = Path(__file__).resolve().parents[3] / "docx" / "一生一案" / "导出模板" / "学生阶段发展规划封面.png"
@@ -96,13 +90,11 @@ def _format_date(d) -> str:
     if not d:
         return ""
     try:
+        if isinstance(d, datetime) and d.tzinfo is not None:
+            d = d.astimezone(SCHOOL_TZ)
         return d.strftime("%Y/%m/%d")
     except Exception:
         return str(d).strip()
-
-
-def _cadence_label(c: str) -> str:
-    return {"daily": "日", "weekly": "周", "monthly": "月"}.get(c, c or "")
 
 
 def _status_label(s: str) -> str:
@@ -161,91 +153,12 @@ def _set_fonts(run, size=9, bold=False, color=None, name="微软雅黑", east_as
     rFonts.set(qn("w:hint"), "eastAsia")
 
 
-def _add_para(doc, text, size=9, bold=False, color=None, align=None, space_before=0, space_after=4, line_spacing=1.15, name="微软雅黑"):
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(space_before)
-    p.paragraph_format.space_after = Pt(space_after)
-    p.paragraph_format.line_spacing = line_spacing
-    p.paragraph_format.widowControl = True
-    if align is not None:
-        p.alignment = align
-    run = p.add_run(text or "")
-    _set_fonts(run, size=size, bold=bold, color=color, name=name)
-    return p
-
-
-def _add_mixed_para(doc, parts: list[tuple[str, dict]], align=None, space_before=0, space_after=4):
-    """parts: [(text, {size,bold,color,name})]"""
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(space_before)
-    p.paragraph_format.space_after = Pt(space_after)
-    p.paragraph_format.line_spacing = 1.15
-    if align is not None:
-        p.alignment = align
-    for text, style in parts:
-        run = p.add_run(text)
-        _set_fonts(run, size=style.get("size", 9), bold=style.get("bold", False), color=style.get("color"), name=style.get("name", "微软雅黑"))
-    return p
-
-
-def _split_overview(text: str) -> list[tuple[str, str]]:
-    """按；或;拆分，提取 学科：内容"""
-    if not text or not text.strip():
-        return []
-    import re
-    # 统一分隔
-    raw = re.split(r"[；;]\s*", text.strip())
-    out: list[tuple[str, str]] = []
-    for seg in raw:
-        if not seg.strip():
-            continue
-        seg = seg.strip()
-        # 尝试按第一个：或:分割
-        m = re.match(r"^([^：:]{1,12})[：:]\s*(.+)$", seg, re.S)
-        if m:
-            out.append((m.group(1).strip(), m.group(2).strip()))
-        else:
-            # 无学科前缀，作为整体
-            out.append(("", seg))
-    return out
-
-
-def _add_section_heading(doc, num: str, title: str, subtitle: str = "") -> None:
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(14)
-    p.paragraph_format.space_after = Pt(6)
-    p.paragraph_format.keepWithNext = True
-    # 左侧竖线用编号+标题模拟
-    r1 = p.add_run(f"{num}  ")
-    _set_fonts(r1, size=8, bold=True, color=ACCENT)
-    r2 = p.add_run(title)
-    _set_fonts(r2, size=13, bold=True, color=NAVY)
-    if subtitle:
-        r3 = p.add_run(f"  ·  {subtitle}")
-        _set_fonts(r3, size=8, bold=False, color=MUTED)
-    # 下划线
-    pPr = p._p.get_or_add_pPr()
-    pBdr = OxmlElement("w:pBdr")
-    bottom = OxmlElement("w:bottom")
-    bottom.set(qn("w:val"), "single")
-    bottom.set(qn("w:sz"), "6")
-    bottom.set(qn("w:space"), "1")
-    bottom.set(qn("w:color"), "E2E8F0")
-    pBdr.append(bottom)
-    pPr.append(pBdr)
-
-
-def _add_sub_heading(doc, title: str, desc: str = "") -> None:
-    p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(10)
-    p.paragraph_format.space_after = Pt(4)
-    r1 = p.add_run("▎ ")
-    _set_fonts(r1, size=9, bold=True, color=ACCENT)
-    r2 = p.add_run(title)
-    _set_fonts(r2, size=10, bold=True, color=NAVY)
-    if desc:
-        r3 = p.add_run(f"  {desc}")
-        _set_fonts(r3, size=7.5, bold=False, color=MUTED)
+def _pv(profile: Any | None, key: str):
+    if profile is None:
+        return None
+    if isinstance(profile, dict):
+        return profile.get(key)
+    return getattr(profile, key, None)
 
 
 def _ensure_a4_margins(doc: Document) -> None:
@@ -260,566 +173,282 @@ def _ensure_a4_margins(doc: Document) -> None:
         sec.footer_distance = Cm(1)
 
 
-def _add_header_footer(doc: Document, cycle_name: str = "") -> None:
-    # 页眉：学校 + 周期
-    sec = doc.sections[0]
-    header = sec.header
-    header.is_linked_to_previous = False
+def _run(p, text, size=10.5, *, bold=False, color=NAVY):
+    run = p.add_run(str(text))
+    _set_fonts(run, size=size, bold=bold, color=color)
+    return run
+
+
+def _page_field(p, name: str) -> None:
+    """保留可刷新域和初始结果，兼容 Word 和 WPS 的分页计算。"""
+    def marker(kind):
+        node = OxmlElement("w:fldChar")
+        node.set(qn("w:fldCharType"), kind)
+        _run(p, "", 9, color=MUTED)._r.append(node)
+
+    marker("begin")
+    code = OxmlElement("w:instrText")
+    code.set(qn("xml:space"), "preserve")
+    code.text = f" {name} "
+    p.add_run()._r.append(code)
+    marker("separate")
+    _run(p, "1", 9, color=MUTED)
+    marker("end")
+
+
+def _add_header_footer(doc, student_name, *, cover=False, compact_title=False):
+    # 独立图片封面不加页眉页脚。文字首页只隐藏重复的校名，仍显示页码。
+    section = doc.sections[1 if cover else 0]
+    section.different_first_page_header_footer = compact_title
+    header = section.header
+    if header.is_linked_to_previous:
+        header.is_linked_to_previous = False
     p = header.paragraphs[0]
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p.paragraph_format.space_after = Pt(2)
-    run = p.add_run("易飞特菁英全日制学校  ·  一生一案  " + (f"·  {cycle_name}" if cycle_name else ""))
-    _set_fonts(run, size=7, bold=False, color=MUTED)
-    # 页脚：页码
-    footer = sec.footer
-    footer.is_linked_to_previous = False
-    p2 = footer.paragraphs[0]
-    p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    pPr = p2._p.get_or_add_pPr()
-    fldChar1 = OxmlElement("w:fldChar"); fldChar1.set(qn("w:fldCharType"), "begin")
-    instr = OxmlElement("w:instrText"); instr.set(qn("w:space"), "preserve"); instr.text = " PAGE "
-    fldChar2 = OxmlElement("w:fldChar"); fldChar2.set(qn("w:fldCharType"), "end")
-    # 用简单文本代替复杂域，避免兼容性，改用静态提示由 Word 自动更新
-    run2 = p2.add_run()
-    rPr = run2._element.get_or_add_rPr()
-    fldChar1_ = OxmlElement("w:fldChar"); fldChar1_.set(qn("w:fldCharType"), "begin")
-    run2._element.append(fldChar1_)
-    run2 = p2.add_run()
-    run2.text = " PAGE "
-    _set_fonts(run2, size=7, color=MUTED)
-    # 简化：不依赖域，直接写 — 第 X 页 —
-    p2.text = ""
-    run3 = p2.add_run("—  第  页  —")
-    _set_fonts(run3, size=7, color=MUTED)
-
-
-def _add_cover(doc: Document, student_name: str, class_name: str, cycle_name: str, case: StudentCase, profile: Any | None = None) -> None:
-    # 顶部装饰线
-    p0 = doc.add_paragraph()
-    p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p0.paragraph_format.space_before = Pt(36)
-    p0.paragraph_format.space_after = Pt(6)
-    r0 = p0.add_run("易飞特菁英全日制学校")
-    _set_fonts(r0, size=10, bold=False, color=MUTED, name="微软雅黑")
-    # 字母间距通过字符间距实现（w:spacing）
-    r0._element.get_or_add_rPr().append(_spacing_el(80))
-
-    p1 = doc.add_paragraph()
-    p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p1.paragraph_format.space_after = Pt(4)
-    r1 = p1.add_run("一生一案")
-    _set_fonts(r1, size=28, bold=True, color=NAVY, name="微软雅黑")
-    r1._element.get_or_add_rPr().append(_spacing_el(120))
-
-    p2 = doc.add_paragraph()
-    p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p2.paragraph_format.space_after = Pt(2)
-    r2 = p2.add_run("个性化学习发展指导方案")
-    _set_fonts(r2, size=11, bold=False, color=MUTED)
-    r2._element.get_or_add_rPr().append(_spacing_el(60))
-
-    p3 = doc.add_paragraph()
-    p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p3.paragraph_format.space_after = Pt(18)
-    # 装饰线：用段落边框
-    pPr = p3._p.get_or_add_pPr()
-    pBdr = OxmlElement("w:pBdr")
-    bottom = OxmlElement("w:bottom")
-    bottom.set(qn("w:val"), "single"); bottom.set(qn("w:sz"), "4"); bottom.set(qn("w:space"), "1"); bottom.set(qn("w:color"), "CBD5E1")
-    pBdr.append(bottom)
-    pPr.append(pBdr)
-    r3 = p3.add_run("  —  ONE STUDENT ONE PLAN  —  ")
-    _set_fonts(r3, size=7, bold=False, color=RGBColor(0x94, 0xA3, 0xB8))
-    # 尝试嵌入封面图（若存在），作为装饰而非依赖版式
-    try:
-        if TEMPLATE_COVER.exists():
-            import zipfile
-            with zipfile.ZipFile(str(TEMPLATE_COVER)) as z:
-                if "word/media/image1.png" in z.namelist():
-                    data = z.read("word/media/image1.png")
-                    tmp = Path(BytesIO(data).getvalue())  # not used
-                    # 直接用 BytesIO 写入
-                    bio = BytesIO(data)
-                    p_img = doc.add_paragraph()
-                    p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    p_img.paragraph_format.space_after = Pt(12)
-                    run_img = p_img.add_run()
-                    run_img.add_picture(bio, width=Cm(3.2))
-    except Exception:
-        pass
-
-    # 学生姓名大字
-    p_name = doc.add_paragraph()
-    p_name.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_name.paragraph_format.space_before = Pt(8)
-    p_name.paragraph_format.space_after = Pt(6)
-    rn = p_name.add_run(student_name or "—")
-    _set_fonts(rn, size=26, bold=True, color=NAVY)
-    rn._element.get_or_add_rPr().append(_spacing_el(40))
-
-    # 班级 / 学年 / 版本 / 状态 一行信息卡
-    info = [
-        class_name or "—",
-        cycle_name or "—",
-        f"V{case.version}  {_status_label(case.status)}",
-        _format_date(getattr(case, "updated_at", None)) or _format_date(datetime.now(timezone.utc)),
-    ]
-    p_info = doc.add_paragraph()
-    p_info.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_info.paragraph_format.space_after = Pt(22)
-    for i, txt in enumerate(info):
-        r = p_info.add_run(txt)
-        _set_fonts(r, size=8, bold=False, color=MUTED)
-        if i < len(info) - 1:
-            sep = p_info.add_run("   ·   ")
-            _set_fonts(sep, size=8, color=RGBColor(0xCB, 0xD5, 0xE1))
-
-    # 信息卡片表格（4 列）
-    tbl = doc.add_table(rows=2, cols=4)
-    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-    tbl.autofit = True
-    _set_table_borders(tbl, color=BORDER_COLOR, size="4")
-    headers = ["班级", "学年周期", "版本 / 状态", "建档日期"]
-    vals = [
-        class_name or "—",
-        cycle_name or "—",
-        f"V{case.version}  ·  {_status_label(case.status)}",
-        _format_date(case.created_at) if getattr(case, "created_at", None) else _format_date(datetime.now(timezone.utc)),
-    ]
-    for ci, h in enumerate(headers):
-        cell = tbl.cell(0, ci)
-        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        _set_cell_shading(cell, HEADER_FILL)
-        _set_cell_margins(cell)
-        p = cell.paragraphs[0]
+    p.clear()
+    p.style = doc.styles["Normal"]
+    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    fmt = p.paragraph_format
+    fmt.space_after = Pt(0)
+    width = section.page_width - section.left_margin - section.right_margin
+    fmt.tab_stops.add_tab_stop(width, WD_TAB_ALIGNMENT.RIGHT)
+    _run(p, SCHOOL_NAME, 9, color=MUTED)
+    _run(p, f"\t{student_name}　 一生一案", 9, color=MUTED)
+    for footer in ([section.footer, section.first_page_footer] if compact_title else [section.footer]):
+        if footer.is_linked_to_previous:
+            footer.is_linked_to_previous = False
+        p = footer.paragraphs[0]
+        p.clear()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p.add_run(h)
-        _set_fonts(run, size=7.5, bold=True, color=MUTED)
-    for ci, v in enumerate(vals):
-        cell = tbl.cell(1, ci)
-        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        _set_cell_margins(cell, top=80, bottom=80)
-        p = cell.paragraphs[0]
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p.add_run(v)
-        _set_fonts(run, size=9, bold=True, color=NAVY)
-    # 列宽
-    for row in tbl.rows:
-        for idx, w in enumerate([Cm(4.2), Cm(4.8), Cm(4.5), Cm(3.5)]):
-            row.cells[idx].width = w
-
-    # 底部说明
-    p_note = doc.add_paragraph()
-    p_note.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_note.paragraph_format.space_before = Pt(18)
-    p_note.paragraph_format.space_after = Pt(2)
-    rn2 = p_note.add_run("本方案由班主任牵头、学科教师协同制定，德育审查后进入执行；执行中持续记录任务与督查，阶段复盘生成新版本。")
-    _set_fonts(rn2, size=7, color=RGBColor(0x94, 0xA3, 0xB8))
-    p_note2 = doc.add_paragraph()
-    p_note2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    rn3 = p_note2.add_run(f"导出时间：{datetime.now(timezone.utc).strftime('%Y/%m/%d %H:%M')}  ·  系统自动生成，仅供校内使用")
-    _set_fonts(rn3, size=6.5, color=RGBColor(0x94, 0xA3, 0xB8))
+        _run(p, "第 ", 9, color=MUTED)
+        _page_field(p, "PAGE")
+        _run(p, " 页　共 ", 9, color=MUTED)
+        _page_field(p, "NUMPAGES")
+        _run(p, " 页", 9, color=MUTED)
 
 
-def _spacing_el(val: int) -> OxmlElement:
-    el = OxmlElement("w:spacing")
-    el.set(qn("w:val"), str(val))
-    return el
+def _heading(doc, title, detail="", *, level=1):
+    p = doc.add_heading(level=level)
+    fmt = p.paragraph_format
+    fmt.space_before = Pt(12 if level == 1 else 7)
+    fmt.space_after = Pt(4)
+    fmt.keep_with_next = True
+    fmt.keep_together = True
+    fmt.line_spacing = 1.15
+    if level == 1:
+        number, title = title.split("　", 1)
+        _run(p, f"{number}　", 11, bold=True, color=ACCENT)
+    _run(p, title, 14 if level == 1 else 11, bold=True, color=NAVY if level == 1 else ACCENT)
+    if detail:
+        _run(p, f"　{detail}", 9.5, color=MUTED)
+    return p
 
 
-def _pv(profile: Any | None, key: str):
-    if profile is None:
-        return None
-    if isinstance(profile, dict):
-        return profile.get(key)
-    return getattr(profile, key, None)
-
-
-def _add_profile_section(doc: Document, profile: Any | None, guardians: list | None = None) -> None:
-    _add_section_heading(doc, "01", "学生档案", "Student Profile")
-    if not profile:
-        _add_para(doc, "尚未建立学生档案。", size=8.5, color=MUTED, space_before=2)
-        return
-
-    def val(key: str) -> str:
-        v = _pv(profile, key)
-        if v is None:
-            return "—"
-        s = str(v).strip()
-        return s if s else "—"
-
-    def fmt_scores() -> None:
-        # 入学成绩卡片
-        has_any = any(_pv(profile, f) is not None for f in [
-            "entrance_total_score","entrance_chinese","entrance_math","entrance_english",
-            "entrance_physics","entrance_chemistry","entrance_biology","entrance_politics","entrance_history","entrance_geography"
-        ])
-        if not has_any and not val("entrance_scores").strip().replace("—",""):
-            _add_para(doc, "入学成绩：暂未录入", size=8.5, color=MUTED, space_before=4, space_after=2)
-            return
-        tbl = doc.add_table(rows=2, cols=6)
-        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        _set_table_borders(tbl, color=BORDER_COLOR)
-        headers = ["总分", "语文", "数学", "英语", "物理", "化学"]
-        headers2 = ["生物", "政治", "历史", "地理", "—", "—"]
-        # 第一行
-        keys1 = ["entrance_total_score","entrance_chinese","entrance_math","entrance_english","entrance_physics","entrance_chemistry"]
-        keys2 = ["entrance_biology","entrance_politics","entrance_history","entrance_geography", None, None]
-        for ci, h in enumerate(headers):
-            cell = tbl.cell(0, ci)
-            _set_cell_shading(cell, HEADER_FILL); _set_cell_margins(cell, top=50, bottom=50)
-            p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run(h); _set_fonts(run, size=7, bold=True, color=MUTED)
-        for ci, k in enumerate(keys1):
-            cell = tbl.cell(1, ci)
-            _set_cell_margins(cell, top=70, bottom=70)
-            p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            v = _pv(profile, k) if k else None
-            txt = str(v) if v is not None else "—"
-            run = p.add_run(txt); _set_fonts(run, size=9, bold=True, color=NAVY)
-        # 第二行（追加一行视觉上合并，改用第二张表更简洁：这里用 1 张 3 行模拟）
-        tbl2 = doc.add_table(rows=2, cols=6)
-        tbl2.alignment = WD_TABLE_ALIGNMENT.CENTER
-        _set_table_borders(tbl2, color=BORDER_COLOR)
-        for ci, h in enumerate(["生物","政治","历史","地理","备注",""]):
-            cell = tbl2.cell(0, ci)
-            _set_cell_shading(cell, HEADER_FILL); _set_cell_margins(cell, top=50, bottom=50)
-            p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            if h:
-                run = p.add_run(h); _set_fonts(run, size=7, bold=True, color=MUTED)
-        for ci, k in enumerate(keys2):
-            cell = tbl2.cell(1, ci)
-            _set_cell_margins(cell, top=60, bottom=60)
-            p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            if k is None:
-                if ci == 4:
-                    txt = val("entrance_scores") if val("entrance_scores") != "—" else "—"
-                    run = p.add_run(txt[:30]); _set_fonts(run, size=7, color=MUTED)
-                continue
-            v = _pv(profile, k)
-            txt = str(v) if v is not None else "—"
-            run = p.add_run(txt); _set_fonts(run, size=9, bold=True, color=NAVY)
-
-    # 1) 学生信息 3×4 网格
-    tbl = doc.add_table(rows=3, cols=4)
-    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-    _set_table_borders(tbl, color=BORDER_COLOR)
-    grid = [
-        [("姓名", val("student_name")), ("性别", val("gender")), ("民族", val("ethnicity")), ("年级", val("grade"))],
-        [("生源学校", val("source_school")), None, ("家长", f"{val('parent_name')}（{val('parent_relationship')}）"), ("电话", val("parent_phone"))],
-        [("家长评价", val("parent_evaluation")), None, None, None],
-    ]
-    # 合并处理：第二行生源学校跨2列，第三行家长评价跨全行
-    # 先填充
-    for r, row in enumerate(grid):
-        if r == 0:
-            for c, pair in enumerate(row):
-                label, value = pair
-                cell = tbl.cell(r, c)
-                _set_cell_shading(cell, HEADER_FILL) if c % 2 == 0 else None
-                # 标签列浅色
-                if c % 2 == 0:
-                    _set_cell_shading(cell, HEADER_FILL)
-                _set_cell_margins(cell)
-                p = cell.paragraphs[0]
-                if c % 2 == 0:
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    run = p.add_run(label); _set_fonts(run, size=7.5, bold=True, color=MUTED)
-                else:
-                    run = p.add_run(value); _set_fonts(run, size=8.5, bold=False, color=NAVY)
-                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        elif r == 1:
-            # 生源学校跨2列：合并 cell(1,0) 与 (1,1) 的值
-            c0 = tbl.cell(r, 0); _set_cell_shading(c0, HEADER_FILL); _set_cell_margins(c0)
-            p = c0.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER; run = p.add_run("生源学校"); _set_fonts(run, size=7.5, bold=True, color=MUTED)
-            # 合并视觉：把 0,1 两格内容放在 1 列，另一列留空但合并边框
-            c1 = tbl.cell(r, 1); _set_cell_margins(c1)
-            p = c1.paragraphs[0]; run = p.add_run(val("source_school")); _set_fonts(run, size=8.5, color=NAVY)
-            # 家长
-            c2 = tbl.cell(r, 2); _set_cell_shading(c2, HEADER_FILL); _set_cell_margins(c2)
-            p = c2.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER; run = p.add_run("家长"); _set_fonts(run, size=7.5, bold=True, color=MUTED)
-            c3 = tbl.cell(r, 3); _set_cell_margins(c3)
-            p = c3.paragraphs[0]; run = p.add_run(f"{val('parent_name')}  {val('parent_phone')}  {val('parent_relationship')}"); _set_fonts(run, size=8, color=NAVY)
-        else:
-            # 家长评价 / 主要需求 合并
-            c0 = tbl.cell(r, 0); _set_cell_shading(c0, HEADER_FILL); _set_cell_margins(c0)
-            p = c0.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER; run = p.add_run("家长反馈"); _set_fonts(run, size=7.5, bold=True, color=MUTED)
-            # 跨3列合并：用 _merge
-            # python-docx 合并
-            try:
-                tbl.cell(r, 1).merge(tbl.cell(r, 3))
-            except Exception:
-                pass
-            c1 = tbl.cell(r, 1); _set_cell_margins(c1)
-            p = c1.paragraphs[0]
-            txt = f"家长评价：{val('parent_evaluation')}    |    主要需求：{val('primary_needs')}"
-            run = p.add_run(txt); _set_fonts(run, size=8, color=NAVY)
-    # 列宽
-    widths = [Cm(2.6), Cm(4.2), Cm(2.6), Cm(5.0)]
-    for row in tbl.rows:
-        for i, w in enumerate(widths):
-            row.cells[i].width = w
-
-    _add_sub_heading(doc, "入学成绩", "Entrance Scores")
-    fmt_scores()
-
-    # 健康信息（仅当 health_visible 或需要提示）
-    hv = _pv(profile, "health_visible")
-    if hv is None:
-        hv = True
-    if hv is False:
-        _add_para(doc, "健康与体检信息已设为仅校长可见，此处不展示具体内容。", size=7.5, color=MUTED, space_before=4)
-    else:
-        has_health = any([val("allergy_history") != "—", val("underlying_conditions") != "—", val("other_health_notes") != "—"])
-        if has_health:
-            _add_sub_heading(doc, "健康与体检", "Health Notes")
-            health_tbl = doc.add_table(rows=1, cols=3)
-            health_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            _set_table_borders(health_tbl)
-            headers = ["过敏史", "隐性疾病", "其他"]
-            keys = ["allergy_history", "underlying_conditions", "other_health_notes"]
-            # header row
-            for ci, h in enumerate(headers):
-                cell = health_tbl.cell(0, ci)
-                _set_cell_shading(cell, HEADER_FILL); _set_cell_margins(cell)
-                p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                run = p.add_run(h); _set_fonts(run, size=7, bold=True, color=MUTED)
-            row = health_tbl.add_row()
-            for ci, k in enumerate(keys):
-                cell = row.cells[ci]
-                _set_cell_margins(cell)
-                p = cell.paragraphs[0]
-                run = p.add_run(val(k)); _set_fonts(run, size=8, color=NAVY)
-
-
-def _add_overview_section(doc: Document, case: StudentCase) -> None:
-    _add_section_heading(doc, "02", "总览", "Overview")
-    overall = (case.overall_problem or "").strip()
-    target = (case.admission_target or "").strip()
-    summary = (case.current_summary or "").strip()
-
-    # 总体问题
-    _add_sub_heading(doc, "总体问题", "按学科归纳的诊断摘要")
-    if not overall:
-        _add_para(doc, "尚未填写总体问题。", size=8.5, color=MUTED)
-    else:
-        items = _split_overview(overall)
-        if len(items) == 1 and not items[0][0]:
-            _add_para(doc, items[0][1], size=9, color=NAVY, space_after=2)
-        else:
-            for label, text in items:
-                p = doc.add_paragraph(style="List Bullet")
-                p.paragraph_format.leftIndent = Cm(0.6)
-                p.paragraph_format.space_after = Pt(2)
-                if label:
-                    r1 = p.add_run(f"{label}：")
-                    _set_fonts(r1, size=8.5, bold=True, color=NAVY)
-                    r2 = p.add_run(text)
-                    _set_fonts(r2, size=8.5, color=NAVY)
-                else:
-                    r = p.add_run(text)
-                    _set_fonts(r, size=8.5, color=NAVY)
-
-    # 升学目标
-    _add_sub_heading(doc, "升学目标", "分阶段 · 可量化")
-    if not target:
-        _add_para(doc, "尚未填写升学目标。", size=8.5, color=MUTED)
-    else:
-        stages = _split_overview(target)
-        # 识别短期/中期/高考三段
-        if len(stages) <= 2 and "短期" not in target and "中期" not in target:
-            _add_para(doc, target, size=8.5, color=NAVY)
-        else:
-            tbl = doc.add_table(rows=1, cols=3)
-            tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            _set_table_borders(tbl)
-            # header
-            labels = [s[0] or f"阶段{i+1}" for i, s in enumerate(stages[:3])]
-            # 若不足3列，补齐
-            while len(labels) < 3:
-                labels.append("—")
-            for ci, h in enumerate(labels[:3]):
-                cell = tbl.cell(0, ci)
-                _set_cell_shading(cell, NAVY_HEX)
-                _set_cell_margins(cell, top=60, bottom=60)
-                p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                run = p.add_run(h); _set_fonts(run, size=8, bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
-            row = tbl.add_row()
-            for ci, (_, txt) in enumerate(stages[:3]):
-                cell = row.cells[ci]
-                _set_cell_margins(cell)
-                p = cell.paragraphs[0]
-                run = p.add_run(txt); _set_fonts(run, size=7.5, color=NAVY)
-                p.paragraph_format.space_after = Pt(2)
-            # 若超过3段，剩余用列表
-            if len(stages) > 3:
-                for label, txt in stages[3:]:
-                    p = doc.add_paragraph(style="List Bullet")
-                    r1 = p.add_run(f"{label}："); _set_fonts(r1, size=8, bold=True, color=NAVY)
-                    r2 = p.add_run(txt); _set_fonts(r2, size=8, color=NAVY)
-
-    # 当前状态
-    _add_sub_heading(doc, "当前状态", f"负责人 · 班主任 #{case.owner_teacher_id}" if getattr(case, "owner_teacher_id", None) else "")
-    _add_para(doc, summary or "尚未填写状态说明。", size=8.5, color=NAVY if summary else MUTED, space_before=2)
-
-
-def _add_two_col_row(doc: Document, label: str, content: str, label_width=Cm(2.8)) -> None:
-    tbl = doc.add_table(rows=1, cols=2)
-    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-    _set_table_borders(tbl, color=BORDER_COLOR, size="4")
-    c0 = tbl.cell(0, 0); c0.width = label_width
-    _set_cell_shading(c0, HEADER_FILL); _set_cell_margins(c0, top=80, bottom=80, left=100, right=100)
-    c0.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-    p = c0.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run(label); _set_fonts(run, size=7.5, bold=True, color=MUTED)
-    c1 = tbl.cell(0, 1)
-    _set_cell_margins(c1, top=80, bottom=80)
-    c1.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
-    p = c1.paragraphs[0]
-    if not content or not content.strip():
-        run = p.add_run("—"); _set_fonts(run, size=8, color=MUTED)
-    else:
-        # 按换行分段
-        lines = content.strip().split("\n")
-        for i, line in enumerate(lines):
-            if i == 0:
-                run = p.add_run(line.strip()); _set_fonts(run, size=8.5, color=NAVY)
-            else:
-                p2 = c1.add_paragraph()
-                p2.paragraph_format.space_after = Pt(2)
-                run = p2.add_run(line.strip()); _set_fonts(run, size=8.5, color=NAVY)
-    return tbl
-
-
-def _add_subject_section(doc: Document, subject: str, plan: SubjectPlan | None, tasks: list[CaseTask], checkins: list[TaskCheckin], reviews: list[CaseReview], teacher_name: str = "") -> None:
-    # 学科标题：大字 + 班底色
+def _add_title(doc, case, student_name, class_name, cycle_name):
     p = doc.add_paragraph()
-    p.paragraph_format.space_before = Pt(10)
-    p.paragraph_format.space_after = Pt(6)
-    pPr = p._p.get_or_add_pPr()
-    shd = OxmlElement("w:shd"); shd.set(qn("w:val"), "clear"); shd.set(qn("w:color"), "auto"); shd.set(qn("w:fill"), "EFF6FF")
-    pPr.append(shd)
-    # 左侧色条模拟
-    r_bar = p.add_run("  ▎  "); _set_fonts(r_bar, size=10, bold=True, color=ACCENT)
-    r_title = p.add_run(subject)
-    _set_fonts(r_title, size=12, bold=True, color=NAVY)
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.keep_with_next = True
+    _run(p, SCHOOL_NAME, 12, bold=True, color=ACCENT)
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.keep_with_next = True
+    p.paragraph_format.space_after = Pt(7)
+    _run(p, "一生一案", 25, bold=True)
+    _run(p, "　个性化学习发展指导方案", 14)
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.keep_with_next = True
+    _run(p, student_name, 14, bold=True)
+    for value in (class_name, cycle_name, f"V{case.version}  {_status_label(case.status)}"):
+        if value:
+            _run(p, f"　{value}", 10, color=MUTED)
+
+
+def _table(doc, widths):
+    table = doc.add_table(rows=0, cols=len(widths))
+    table.autofit = False
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    _set_table_borders(table, size="5")
+    for col, width in zip(table.columns, widths):
+        col.width = Cm(width)
+    return table
+
+
+def _row(table, values, *, labels=(), header=False, center=(), merge_tail=False, keep=False):
+    row = table.add_row()
+    cells = row.cells
+    if merge_tail:
+        cells[1].merge(cells[-1])
+    if header:
+        row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    # 短行整体换页，较长的评语和方案允许自然跨页，避免留下大块空白。
+    if all(len(str(v)) <= 125 and str(v).count("\n") < 4 for v in values):
+        row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    for index, value in enumerate(values):
+        cell = cells[index]
+        label = index in labels
+        if header or label:
+            _set_cell_shading(cell, HEADER_FILL_DARK if header else HEADER_FILL)
+        _set_cell_margins(cell, top=55, bottom=55, left=105, right=105)
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+        p = cell.paragraphs[0]
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.line_spacing = 1.12
+        p.paragraph_format.keep_with_next = header or keep
+        if header or label or index in center:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        text = str(value).strip() if value is not None else ""
+        _run(p, text or "—", 9.5 if header or label else 10.5, bold=header or label,
+             color=RGBColor(255, 255, 255) if header else NAVY)
+
+
+def _details(doc, entries):
+    table = _table(doc, [2.9, 14.3])
+    # 将短方案放在同一页。长评语允许拆页，避免把多行长文全部连锁到下一页。
+    compact = sum(len(str(v)) + 34 * str(v).count("\n") for _, v in entries) <= 240
+    for index, (label, value) in enumerate(entries):
+        keep = index < len(entries) - 1 and (compact or (len(entries) > 3 and index in (0, len(entries) - 2)))
+        _row(table, (label, value), labels=(0,), keep=keep)
+
+
+SCORES = [
+    ("总分", "entrance_total_score"), ("语文", "entrance_chinese"), ("数学", "entrance_math"),
+    ("英语", "entrance_english"), ("物理", "entrance_physics"), ("化学", "entrance_chemistry"),
+    ("生物", "entrance_biology"), ("政治", "entrance_politics"), ("历史", "entrance_history"),
+    ("地理", "entrance_geography"),
+]
+
+
+def _add_profile_section(doc, profile, student_name, class_name, case):
+    _heading(doc, "01　学生基本信息")
+    table = _table(doc, [2.9, 5.7, 2.9, 5.7])
+    def value(key):
+        return _profile_value(profile, key, "")
+
+    _row(table, ["姓名", student_name, "性别", value("gender")], labels=(0, 2))
+    _row(table, ["民族", value("ethnicity"), "年级", value("grade")], labels=(0, 2))
+    _row(table, ["班级", class_name, "生源学校", value("source_school")], labels=(0, 2))
+    _row(table, ["建档日期", _format_date(case.created_at), "更新日期", _format_date(case.updated_at)], labels=(0, 2))
+    parent = "　".join(filter(None, [value("parent_name"), value("parent_relationship")]))
+    phone = value("parent_phone")
+    if parent or phone:
+        _row(table, ["家长", parent, "联系电话", phone], labels=(0, 2))
+    for label, key in [("家长评价", "parent_evaluation"), ("主要需求", "primary_needs")]:
+        if value(key):
+            _row(table, [label, value(key)], labels=(0,), merge_tail=True)
+    if _pv(profile, "health_visible") is not False:
+        for label, key in [("过敏史", "allergy_history"), ("基础疾病", "underlying_conditions"), ("健康备注", "other_health_notes")]:
+            if value(key):
+                _row(table, [label, value(key)], labels=(0,), merge_tail=True)
+    scores = [(label, value(key)) for label, key in SCORES if value(key)]
+    if scores:
+        _heading(doc, "入学成绩", level=2)
+        table = _table(doc, [17.2 / len(scores)] * len(scores))
+        _row(table, [label for label, _ in scores], header=True)
+        _row(table, [score for _, score in scores], center=range(len(scores)))
+    if value("entrance_scores"):
+        _details(doc, [("成绩备注", value("entrance_scores"))])
+
+
+def _add_overview_section(doc, case, goals):
+    _heading(doc, "02　学习情况与升学目标")
+    _details(doc, [("总体问题", case.overall_problem), ("升学目标", case.admission_target),
+                   ("当前状态", case.current_summary)])
+    if goals:
+        _heading(doc, "阶段目标", level=2)
+        table = _table(doc, [8.2, 2.5, 2.5, 4])
+        _row(table, ["目标", "基线", "目标值", "截止日期"], header=True)
+        for goal in goals:
+            _row(table, [goal.title, goal.baseline_value, goal.target_value, _format_date(getattr(goal, "deadline", None))],
+                 center=(1, 2, 3))
+
+
+def _requirement_label(subject, education_stage, profile):
     if subject == "德育":
-        r_sub = p.add_run("  ·  行为与规范")
-    else:
-        r_sub = p.add_run("  ·  学业提升方案")
-    _set_fonts(r_sub, size=7.5, color=MUTED)
-    if teacher_name:
-        r_teacher = p.add_run(f"    责任教师：{teacher_name}")
-        _set_fonts(r_teacher, size=7, color=MUTED)
-    if tasks:
-        r_cnt = p.add_run(f"    ·    {len(tasks)} 项任务")
-        _set_fonts(r_cnt, size=7, color=MUTED)
+        return "规范要求"
+    # 与详情页一致，优先取班级学段，历史数据缺失时才按年级判断。
+    grade = _profile_value(profile, "grade", "")
+    junior = education_stage == "初中" if education_stage else re.match(r"^(?:初[中一二三123]|[七八九789]年级)", grade)
+    return "中考目标" if junior else "高考要求"
 
-    # 无方案提示
-    if not plan:
-        _add_para(doc, "该学科尚未建立方案。", size=8.5, color=MUTED, space_before=2)
-        return
 
-    # 诊断与归因
-    _add_sub_heading(doc, "诊断与归因", "问题定位 · 原因剖析")
-    _add_two_col_row(doc, "问题定位" if subject != "德育" else "行为表现", getattr(plan, "problem_location", "") or "")
-    _add_two_col_row(doc, "原因剖析" if subject != "德育" else "原因/背景", getattr(plan, "cause_analysis", "") or "")
+def _teacher_name(plan, teacher_names):
+    return (getattr(plan, "teacher_name", "") or "").strip() or (teacher_names or {}).get(getattr(plan, "teacher_id", None), "")
 
-    # 目标与强化
-    _add_sub_heading(doc, "目标与路径", "奋斗目标 · 高考/规范要求 · 具体强化")
-    _add_two_col_row(doc, "奋斗目标" if subject != "德育" else "养成目标", getattr(plan, "struggle_goal", "") or "")
-    _add_two_col_row(doc, "高考要求" if subject != "德育" else "规范要求", getattr(plan, "gaokao_requirement", "") or "")
-    _add_two_col_row(doc, "具体强化" if subject != "德育" else "日常优化", getattr(plan, "reinforcement", "") or "")
 
-    # 任务清单
-    _add_sub_heading(doc, "任务清单", f"{len(tasks)} 项 · 日/周/月")
+def _add_subject_section(doc, plan, tasks, teacher_name, requirement):
+    subject = plan.subject
+    moral = subject == "德育"
+    _heading(doc, f"{subject}一生一案", f"授课老师　{teacher_name}" if teacher_name else "", level=2)
+    entries = [
+        ("行为表现" if moral else "问题定位", plan.problem_location),
+        ("原因背景" if moral else "原因剖析", plan.cause_analysis),
+        ("养成目标" if moral else "奋斗目标", plan.struggle_goal),
+        (requirement, plan.gaokao_requirement),
+        ("日常优化" if moral else "具体强化", plan.reinforcement),
+    ]
     if not tasks:
-        _add_para(doc, "尚未安排任务。", size=8.5, color=MUTED)
-    else:
-        tbl = doc.add_table(rows=1, cols=5)
-        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-        _set_table_borders(tbl)
-        headers = ["#", "任务", "周期", "起止", "状态"]
-        widths = [Cm(0.9), Cm(7.2), Cm(1.4), Cm(3.2), Cm(1.6)]
-        for ci, h in enumerate(headers):
-            cell = tbl.cell(0, ci)
-            _set_cell_shading(cell, HEADER_FILL); _set_cell_margins(cell, top=50, bottom=50)
-            p = cell.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run(h); _set_fonts(run, size=7, bold=True, color=MUTED)
-            cell.width = widths[ci]
-            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        for idx, t in enumerate(tasks, 1):
-            row = tbl.add_row()
-            # 序号
-            c = row.cells[0]; _set_cell_margins(c, top=50, bottom=50); p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER; run = p.add_run(str(idx)); _set_fonts(run, size=7.5, color=MUTED)
-            # 任务
-            c = row.cells[1]; _set_cell_margins(c)
-            p = c.paragraphs[0]; run = p.add_run(t.title or "—"); _set_fonts(run, size=8, bold=True, color=NAVY)
-            if t.description:
-                p2 = c.add_paragraph(); p2.paragraph_format.space_before = Pt(1); run = p2.add_run(t.description[:220]); _set_fonts(run, size=7, color=MUTED)
-            # 周期
-            c = row.cells[2]; _set_cell_margins(c); p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER; run = p.add_run(_cadence_label(t.cadence)); _set_fonts(run, size=7.5, color=NAVY)
-            # 起止
-            c = row.cells[3]; _set_cell_margins(c); p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER; run = p.add_run(f"{_format_date(t.starts_on)}  至  {_format_date(t.due_on)}"); _set_fonts(run, size=7, color=NAVY)
-            # 状态
-            c = row.cells[4]; _set_cell_margins(c); p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            st_map = {"pending":"待开始","in_progress":"进行中","completed":"已完成","cancelled":"已取消"}
-            run = p.add_run(st_map.get(t.status, t.status or "—")); _set_fonts(run, size=7, color=MUTED)
-            for cell in row.cells:
-                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        # 表格整体宽度
-        tbl.autofit = False
+        entries.append(("任务清单", "尚未安排任务。"))
+    _details(doc, entries)
+    if tasks:
+        _add_tasks(doc, subject, tasks)
 
-    # 执行记录
-    rel = [ch for ch in (checkins or []) if any(ts.id == ch.task_id for ts in tasks)]
-    if rel:
-        _add_sub_heading(doc, "执行记录", f"{len(rel)} 条 · 班主任核实")
-        for ch in sorted(rel, key=lambda x: x.checked_in_at, reverse=True)[:6]:
-            # 找到任务标题
-            t_title = next((t.title for t in tasks if t.id == ch.task_id), f"任务#{ch.task_id}")
-            p = doc.add_paragraph()
-            p.paragraph_format.leftIndent = Cm(0.4)
-            p.paragraph_format.space_after = Pt(3)
-            # 左侧完成度徽章模拟
-            r_rate = p.add_run(f"[{ch.completion_rate}%]  ")
-            color = RGBColor(0x16, 0xA3, 0x4A) if ch.completion_rate >= 80 else (RGBColor(0xD9, 0x77, 0x06) if ch.completion_rate >= 50 else MUTED)
-            _set_fonts(r_rate, size=8, bold=True, color=color)
-            r_t = p.add_run(f"{t_title}  ·  {_format_date(ch.checked_in_at)}")
-            _set_fonts(r_t, size=7.5, bold=True, color=NAVY)
-            if ch.self_check:
-                p2 = doc.add_paragraph()
-                p2.paragraph_format.leftIndent = Cm(0.8)
-                p2.paragraph_format.space_after = Pt(4)
-                run = p2.add_run(ch.self_check[:400]); _set_fonts(run, size=7.5, color=MUTED)
 
-    # 督查
-    cand = [r for r in (reviews or []) if not r.subject or r.subject == subject or (subject and subject in (r.subject or ""))]
-    if not cand:
-        cand = [r for r in (reviews or []) if r.review_level in {"head_teacher","subject"}] if subject != "德育" else []
-    # 校级另取
-    school_cand = [r for r in (reviews or []) if r.review_level in {"school","principal"} and (not r.subject or r.subject == subject)]
-    show_reviews = cand[:2] + school_cand[:1]
-    if show_reviews:
-        _add_sub_heading(doc, "督查与复盘", "教师/校级")
-        for r in sorted(show_reviews, key=lambda x: x.reviewed_at, reverse=True):
-            level_map = {"head_teacher":"班主任","subject":"学科","school":"校级","principal":"校长","deyu":"德育"}
-            p = doc.add_paragraph()
-            p.paragraph_format.space_after = Pt(2)
-            r_lv = p.add_run(f"[{level_map.get(r.review_level, r.review_level)}]")
-            _set_fonts(r_lv, size=7, bold=True, color=ACCENT)
-            if r.subject:
-                rs = p.add_run(f"  {r.subject}"); _set_fonts(rs, size=7, color=MUTED)
-            rd = p.add_run(f"  {_format_date(r.reviewed_at)}")
-            _set_fonts(rd, size=7, color=MUTED)
-            if r.correction_due_on:
-                rcd = p.add_run(f"  截止 {_format_date(r.correction_due_on)}")
-                _set_fonts(rcd, size=7, color=RGBColor(0xBE, 0x12, 0x3C))
-            if r.problem:
-                p2 = doc.add_paragraph(); p2.paragraph_format.leftIndent = Cm(0.4); run = p2.add_run(f"问题：{r.problem[:300]}"); _set_fonts(run, size=7.5, color=NAVY)
-            if r.corrective_action:
-                p3 = doc.add_paragraph(); p3.paragraph_format.leftIndent = Cm(0.4); run = p3.add_run(f"整改：{r.corrective_action[:300]}"); _set_fonts(run, size=7.5, color=NAVY)
-            if r.recheck_result:
-                p4 = doc.add_paragraph(); p4.paragraph_format.leftIndent = Cm(0.4); run = p4.add_run(f"复查：{r.recheck_result[:200]}"); _set_fonts(run, size=7.5, color=MUTED)
+def _add_tasks(doc, subject, tasks):
+    _heading(doc, f"{subject}任务清单", f"共 {len(tasks)} 项", level=3)
+    table = _table(doc, [7.6, 2.6, 4.5, 2.5])
+    _row(table, ["任务内容", "频次", "执行日期", "状态"], header=True)
+    statuses = {"pending": "待执行", "in_progress": "执行中", "completed": "已完成", "overdue": "已逾期", "cancelled": "已取消"}
+    for task in tasks:
+        description = (getattr(task, "description", "") or "").strip()
+        title = task.title or ""
+        if description and description != title:
+            title += f"\n{description}"
+        cadence = getattr(task, "cadence", "")
+        frequency = {"daily": "每日", "weekly": "每周", "monthly": "每月"}.get(cadence, cadence)
+        if cadence == "weekly" and getattr(task, "weekly_times", None):
+            frequency += f"{task.weekly_times}次"
+        start = _format_date(getattr(task, "starts_on", None))
+        due = _format_date(task.due_on)
+        dates = f"{start}\n至 {due}" if start and start != due else due
+        status = getattr(task, "status", "")
+        state = statuses.get(status, status)
+        if getattr(task, "version", None):
+            state += f"\nV{task.version}"
+        _row(table, [title, frequency, dates, state], center=(1, 2, 3))
+
+
+def _monthly_rows(content):
+    """与月评表单的三段格式一致。旧自由文本整体保留，避免按标点误拆。"""
+    text = content.replace("\r\n", "\n").strip()
+    match = re.fullmatch(r"【总结】\n(.*?)\n+【问题】\n(.*?)\n+【计划】\n(.*)", text, re.S)
+    if not match:
+        return [("评语", text)]
+    return list(zip(("总结", "问题", "计划"), match.groups()))
+
+
+def _add_monthly_section(doc, comments: list[MonthlyComment] | None, number="03"):
+    if comments is None:
+        return
+    by_month = {}
+    for comment in comments:
+        by_month.setdefault(comment.month, []).append(comment)
+    _heading(doc, f"{number}　月度评定", f"共 {len(by_month)} 个月" if by_month else "")
+    if not by_month:
+        _run(doc.add_paragraph(), "本周期暂无可查看的月度评定。", color=MUTED)
+        return
+    order = {name: index for index, name in enumerate(SUBJECT_ORDER)}
+    order["德育"] = -1
+    for month in sorted(by_month, reverse=True):
+        entries = by_month[month]
+        label = re.sub(r"^(\d{4})-(\d{2})$", r"\1年\2月", month)
+        _heading(doc, label, level=2)
+        for item in sorted(entries, key=lambda entry: order.get(entry.subject, len(order))):
+            teacher = item.teacher or ("班主任" if item.subject == "德育" else "")
+            status = "已发布" if item.published else "待发布"
+            title = _heading(doc, item.subject, "　".join(filter(None, (teacher, status))), level=3)
+            title.runs[0].font.color.rgb = NAVY
+            title.paragraph_format.space_before = Pt(4)
+            _details(doc, _monthly_rows(item.content))
 
 
 def _template_cell_text(cell, value: object) -> None:
@@ -918,7 +547,7 @@ def _fill_template_profile(table, profile: Any | None, student_name: str, class_
         (0, 1): student_name or _profile_value(profile, "student_name"),
         (0, 3): _profile_value(profile, "gender"),
         (1, 1): _profile_value(profile, "ethnicity"),
-        (1, 3): _profile_value(profile, "grade", "高三"),
+        (1, 3): _profile_value(profile, "grade"),
         (2, 1): class_name or "—",
         (2, 3): _profile_value(profile, "source_school"),
         (3, 1): _profile_value(profile, "parent_name"),
@@ -951,8 +580,8 @@ def _fill_template_profile(table, profile: Any | None, student_name: str, class_
         _template_cell_text(table.cell(5, 1), _profile_value(profile, "allergy_history"))
 
 
-def _fill_template_subject(plan_table, task_table, plan: SubjectPlan, tasks: list[CaseTask], checkins: list[TaskCheckin], teacher_name: str) -> None:
-    if len(plan_table.rows) < 6 or len(task_table.rows) < 2:
+def _fill_template_subject(plan_table, plan: SubjectPlan, teacher_name: str) -> None:
+    if len(plan_table.rows) < 6:
         raise ValueError("导出模板的学科方案区域不完整")
     subject = plan.subject or "—"
     fields = {
@@ -966,17 +595,6 @@ def _fill_template_subject(plan_table, task_table, plan: SubjectPlan, tasks: lis
     }
     for (row, col), value in fields.items():
         _template_cell_text(plan_table.cell(row, col), value)
-    latest_checkins = {}
-    for checkin in checkins or []:
-        if checkin.task_id not in latest_checkins or checkin.checked_in_at > latest_checkins[checkin.task_id].checked_in_at:
-            latest_checkins[checkin.task_id] = checkin
-    for row_index, task in enumerate(tasks[: len(task_table.rows) - 1], start=1):
-        checkin = latest_checkins.get(task.id)
-        _template_cell_text(task_table.cell(row_index, 0), task.title or "—")
-        _template_cell_text(task_table.cell(row_index, 1), _format_date(task.due_on))
-        _template_cell_text(task_table.cell(row_index, 2), f"{checkin.completion_rate}%" if checkin else "未打卡")
-        _template_cell_text(task_table.cell(row_index, 3), (checkin.self_check if checkin and checkin.self_check else "待教师确认"))
-        _template_cell_text(task_table.cell(row_index, 4), _format_date(checkin.checked_in_at) if checkin else "—")
 
 
 def _fill_template_subject_titles(doc: Document, plans: list[SubjectPlan]) -> None:
@@ -994,10 +612,10 @@ def _build_template_export_bytes(
     case: StudentCase,
     student_name: str,
     class_name: str,
+    education_stage: str | None,
     subject_plans: list[SubjectPlan],
     tasks: list[CaseTask],
-    checkins: list[TaskCheckin],
-    reviews: list[CaseReview],
+    monthly_comments: list[MonthlyComment] | None,
     *,
     profile: Any | None,
     goals: list | None,
@@ -1010,48 +628,53 @@ def _build_template_export_bytes(
     ordered_subjects = [subject for subject in SUBJECT_ORDER if subject in plan_map]
     ordered_subjects.extend(subject for subject in plan_map if subject not in ordered_subjects)
     ordered_plans = [plan_map[subject] for subject in ordered_subjects]
-    # 无学科方案时仍保留模板自带的一张可填写学科页；有多科时按科复制。
-    template_subject_count = max(1, len(ordered_plans))
-    doc = _clone_subject_template_pages(doc, template_subject_count)
+    doc = _clone_subject_template_pages(doc, len(ordered_plans))
     if len(doc.tables) < 7:
         raise ValueError("导出模板表格数量不足")
 
+    _add_header_footer(doc, student_name, cover=COVER_IMAGE.exists())
     _fill_template_profile(doc.tables[0], profile, student_name, class_name)
     overview = doc.tables[1]
     _template_cell_text(overview.cell(0, 1), (case.overall_problem or "—") + (f"\n当前学习状态：{case.current_summary}" if case.current_summary else ""))
     _template_cell_text(overview.cell(1, 1), case.admission_target or "—")
 
-    subject_table_start = 2
-    _fill_template_subject_titles(doc, ordered_plans)
-    for index, plan in enumerate(ordered_plans):
-        plan_table = doc.tables[subject_table_start + index * 2]
-        task_table = doc.tables[subject_table_start + index * 2 + 1]
-        plan_tasks = sorted([task for task in (tasks or []) if task.subject == plan.subject], key=lambda task: task.due_on)
-        teacher_name = (teacher_names or {}).get(getattr(plan, "teacher_id", None), "")
-        _fill_template_subject(plan_table, task_table, plan, plan_tasks, checkins or [], teacher_name)
-
-    after_subject_tables = subject_table_start + template_subject_count * 2
-    review_table, adjustment_table, workflow_table = doc.tables[after_subject_tables: after_subject_tables + 3]
-    for index, review in enumerate(sorted(reviews or [], key=lambda item: item.reviewed_at, reverse=True)[: len(review_table.rows) - 1], start=1):
-        values = [
-            {"head_teacher": "班主任", "subject": "学科", "deyu": "德育", "school": "校级", "principal": "校长"}.get(review.review_level, review.review_level),
-            review.subject or "综合",
-            review.problem or "—",
-            review.corrective_action or "—",
-            _format_date(review.correction_due_on),
-            review.recheck_result or "待复查",
-            "—",
-            _format_date(review.reviewed_at),
-        ]
-        for col, value in enumerate(values):
-            _template_cell_text(review_table.cell(index, col), value)
+    # 底稿后段原为督查、整改和流转记录，截去该区域后写入可见月评。
+    review_heading = _paragraph_element(doc, "督查、整改与阶段复盘" if ordered_plans else "学科方案（每科一表）")
+    if review_heading is None:
+        raise ValueError("导出模板缺少督查章节边界")
+    body = doc._element.body
+    for node in list(body)[body.index(review_heading):]:
+        if node.tag != qn("w:sectPr"):
+            body.remove(node)
+    for paragraph in doc.paragraphs:
+        if "如有多学科方案" in paragraph.text:
+            body.remove(paragraph._p)
     if goals:
-        goal_summary = "；".join(f"{goal.title}：{goal.baseline_value or '—'}→{goal.target_value or '—'}" for goal in goals[:3])
-        _template_cell_text(adjustment_table.cell(0, 3), goal_summary or "—")
-    _template_cell_text(adjustment_table.cell(2, 1), f"V{case.version}")
-    _template_cell_text(adjustment_table.cell(2, 3), _status_label(case.status))
-    _template_cell_text(workflow_table.cell(1, 1), _status_label(case.status))
-    _template_cell_text(workflow_table.cell(1, 4), _format_date(case.updated_at))
+        _template_cell_text(overview.cell(1, 1), "\n".join(filter(None, [
+            case.admission_target,
+            *(f"{g.title}　{_profile_value(g, 'baseline_value')} → {_profile_value(g, 'target_value')}" for g in goals),
+        ])))
+    _fill_template_subject_titles(doc, ordered_plans)
+    tables = doc.tables
+    for index, plan in enumerate(ordered_plans):
+        plan_table, task_table = tables[2 + index * 2: 4 + index * 2]
+        teacher_name = _teacher_name(plan, teacher_names)
+        _template_cell_text(plan_table.cell(4, 0), _requirement_label(plan.subject, education_stage, profile))
+        _fill_template_subject(plan_table, plan, teacher_name)
+        # 替换自带打卡、完成率和确认日期的历史表，保留本阶段任务。
+        plan_tasks = sorted([task for task in tasks if task.subject == plan.subject], key=lambda task: task.due_on)
+        previous = task_table._tbl.getprevious()
+        if previous is not None and previous.tag == qn("w:p") and "本学科任务" in "".join(previous.itertext()):
+            body.remove(previous)
+        start = len(body) - 1
+        if plan_tasks:
+            _add_tasks(doc, plan.subject, plan_tasks)
+        else:
+            _details(doc, [("任务清单", "尚未安排任务。")])
+        for node in list(body)[start:-1]:
+            task_table._tbl.addprevious(node)
+        body.remove(task_table._tbl)
+    _add_monthly_section(doc, monthly_comments, number="04" if ordered_plans else "03")
 
     bio = BytesIO()
     doc.save(bio)
@@ -1065,106 +688,67 @@ def build_case_export_bytes(
     cycle_name: str,
     subject_plans: list[SubjectPlan],
     tasks: list[CaseTask],
-    checkins: list[TaskCheckin],
-    reviews: list[CaseReview],
+    checkins: list[TaskCheckin] | None = None,
+    reviews: list[CaseReview] | None = None,
     cycle: CaseCycle | None = None,
     *,
     profile: Any | None = None,
     goals: list | None = None,
     guardians: list | None = None,
     teacher_names: dict[int, str] | None = None,
+    education_stage: str | None = None,
+    monthly_comments: list[MonthlyComment] | None = None,
 ) -> bytes:
     """生成正式版式 DOCX（A4、分节、可打印）。
 
-    兼容旧调用：profile/goals 可为空，内部降级。
+    保留旧调用的打卡与督查参数以兼容已有客户端，导出不再包含历史记录。
     """
+    student_name = _profile_value(profile, "student_name", student_name or "—")
+    tasks = [task for task in (tasks or []) if getattr(task, "version", case.version) == case.version]
     if CASE_EXPORT_TEMPLATE.exists():
         return _build_template_export_bytes(
             case=case,
             student_name=student_name,
             class_name=class_name,
+            education_stage=education_stage,
             subject_plans=subject_plans,
             tasks=tasks,
-            checkins=checkins,
-            reviews=reviews,
+            monthly_comments=monthly_comments,
             profile=profile,
             goals=goals,
             teacher_names=teacher_names,
         )
 
     doc = Document()
-    _prepend_cover_image(doc)
     _ensure_a4_margins(doc)
-    _add_header_footer(doc, cycle_name=cycle_name)
-
-    # 样式：正文默认
     style = doc.styles["Normal"]
     style.font.name = "微软雅黑"
     style._element.get_or_add_rPr().find(qn("w:rFonts")).set(qn("w:eastAsia"), "微软雅黑")
-    style.font.size = Pt(9)
+    style.font.size = Pt(10.5)
     style.paragraph_format.line_spacing = 1.15
-    style.paragraph_format.space_after = Pt(4)
+    style.paragraph_format.space_after = Pt(3)
+    style.paragraph_format.widow_control = True
+    _add_header_footer(doc, student_name, compact_title=True)
+    _add_title(doc, case, student_name, class_name, cycle_name)
+    _add_profile_section(doc, profile, student_name, class_name, case)
+    _add_overview_section(doc, case, goals)
+    _add_monthly_section(doc, monthly_comments)
 
-    _add_cover(doc, student_name, class_name, cycle_name, case, profile=profile)
+    plan_map = {p.subject: p for p in (subject_plans or [])}
+    ordered = [s for s in SUBJECT_ORDER if s in plan_map] + [s for s in plan_map if s not in SUBJECT_ORDER]
+    _heading(doc, "04　学科方案" if monthly_comments is not None else "03　学科方案", f"共 {len(ordered)} 科" if ordered else "")
+    if not ordered:
+        _run(doc.add_paragraph(), "尚未建立学科方案。", color=MUTED)
+    for subject in ordered:
+        plan = plan_map[subject]
+        subject_tasks = sorted((t for t in (tasks or []) if t.subject == subject), key=lambda t: t.due_on)
+        _add_subject_section(doc, plan, subject_tasks, _teacher_name(plan, teacher_names),
+                             _requirement_label(subject, education_stage, profile))
 
-    # 档案信息
-    _add_profile_section(doc, profile, guardians=guardians)
-
-    # 总览
-    _add_overview_section(doc, case)
-
-    # 学科方案
-    _add_section_heading(doc, "03", "学科方案", f"{len(subject_plans or [])} 科 · 含任务与督查")
-    if not subject_plans:
-        _add_para(doc, "尚未建立学科方案。", size=8.5, color=MUTED)
-    else:
-        plan_map = {p.subject: p for p in subject_plans}
-        ordered: list[str] = []
-        for s in SUBJECT_ORDER:
-            if s in plan_map:
-                ordered.append(s)
-        for s in plan_map:
-            if s not in ordered:
-                ordered.append(s)
-        for idx, subject in enumerate(ordered):
-            plan = plan_map.get(subject)
-            subj_tasks = [t for t in (tasks or []) if t.subject == subject]
-            subj_tasks = sorted(subj_tasks, key=lambda x: x.due_on)
-            # 学科间分页：首科不分页，后续每科前分页
-            if idx > 0:
-                p = doc.add_paragraph()
-                p.paragraph_format.pageBreakBefore = True
-                # 空段用于分页标记
-                run = p.add_run("")
-                _set_fonts(run, size=1, color=RGBColor(0xFF, 0xFF, 0xFF))
-            teacher_name = ""
-            if plan and teacher_names and getattr(plan, "teacher_id", None) in teacher_names:
-                teacher_name = teacher_names[plan.teacher_id]
-            _add_subject_section(doc, subject, plan, subj_tasks, checkins or [], reviews or [], teacher_name=teacher_name)
-
-    # 附录
-    sec = doc.add_paragraph()
-    sec.paragraph_format.pageBreakBefore = True
-    run = sec.add_run("")
-    _set_fonts(run, size=1, color=RGBColor(0xFF, 0xFF, 0xFF))
-    _add_section_heading(doc, "附录", "说明与版本", "Appendix")
-    _add_para(doc, "填写与流转说明", size=9, bold=True, color=NAVY, space_before=4, space_after=2)
-    bullets = [
-        "一人一科一表：综合材料须按学科拆分为独立记录，杜绝合并标签；已存在学科专属文档以专属内容为准。",
-        "证据锚定：问题定位尽量标注题号/得分/日期（如“文言翻译题3-2 扣4分”），便于与作业/考试证据关联。",
-        "德育单列：作为独立学科记录课堂/作业/纪律/品行，用“养成目标/规范要求/日常优化”替代高考要求，保持同一底表。",
-        "流转：草稿 → 待德育审查 → 执行中 → 待复盘 → 已调整 → 已归档；执行中正文锁定，调整须发起复盘并生成新版本。",
-        "家长仅可见已确认版本；健康与体检信息可设为仅校长可见。",
-    ]
-    for b in bullets:
-        p = doc.add_paragraph(style="List Bullet")
-        p.paragraph_format.leftIndent = Cm(0.6)
-        p.paragraph_format.space_after = Pt(1)
-        run = p.add_run(b); _set_fonts(run, size=7.5, color=MUTED)
-
-    _add_para(doc, f"版本信息：V{case.version}  ·  {_status_label(case.status)}  ·  创建 {_format_date(case.created_at)}  ·  更新 {_format_date(case.updated_at)}", size=7, color=MUTED, space_before=8, align=WD_ALIGN_PARAGRAPH.CENTER)
-    _add_para(doc, "易飞特菁英全日制学校  ·  高三一生一案工作组", size=7, color=MUTED, align=WD_ALIGN_PARAGRAPH.CENTER, space_before=1)
-
+    # Word 会在表格末尾补段落，显式压缩末段，防止刚好满页时多出空白尾页。
+    end = doc.add_paragraph()
+    end.paragraph_format.line_spacing = Pt(1)
+    end.paragraph_format.space_after = Pt(0)
     bio = BytesIO()
     doc.save(bio)
     return bio.getvalue()
@@ -1274,7 +858,7 @@ def _native_pdf_page(canvas, doc, font_name: str) -> None:
     canvas.saveState()
     canvas.setFont(font_name, 8)
     canvas.setFillColor(colors.HexColor("#64748B"))
-    canvas.drawString(2 * cm, 1.15 * cm, "易飞特菁英全日制学校 · 高三一生一案工作组")
+    canvas.drawString(2 * cm, 1.15 * cm, f"{SCHOOL_NAME}　 一生一案")
     canvas.drawRightString(A4[0] - 2 * cm, 1.15 * cm, f"第 {doc.page} 页")
     canvas.restoreState()
 

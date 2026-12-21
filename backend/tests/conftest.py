@@ -108,3 +108,24 @@ def login(client, username, password="test123456"):
 @pytest.fixture()
 def auth(client, seed_users):
     return lambda username: login(client, username)
+
+
+@pytest.fixture
+def open_monthly_period(db, monkeypatch):
+    """历史场景用例按当时校历启动；跨月时显式推进校历。"""
+    from datetime import datetime
+    from app.models.monthly_sms import MonthlyWritingStart
+    from app.services import monthly_sms_schedule as schedule
+
+    def open_month(month):
+        now = datetime(2026, month, 5, 12, tzinfo=schedule.SCHOOL_TZ)
+        monkeypatch.setattr(schedule, "school_now", lambda: now)
+        for i, scope in enumerate(schedule.SCOPES, 1):
+            ids = [c.id for c in schedule.class_query(db, scope)]
+            if ids:
+                db.merge(MonthlyWritingStart(month=now.date().replace(day=1), scope=scope, batch_no=1,
+                                             class_ids=ids, started_by=i, first_daily=now.date()))
+        db.commit()
+
+    open_month(10)
+    return open_month

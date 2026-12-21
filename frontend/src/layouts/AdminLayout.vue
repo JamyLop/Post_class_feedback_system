@@ -34,7 +34,7 @@
           </el-menu-item>
           <el-menu-item index="/admin/timetable">
             <el-icon><Calendar /></el-icon>
-            <span>课表编排</span>
+            <span>课表编排与听课</span>
           </el-menu-item>
           <el-menu-item index="/admin/users">
             <el-icon><User /></el-icon>
@@ -92,12 +92,23 @@
 </template>
 
 <script setup>
+import { provide, reactive } from 'vue'
 import { Calendar, Compass, DataBoard, Document, Files, Key, Link, TrendCharts, User, Clock } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 
 const router = useRouter()
 const auth = useAuthStore()
+
+// 列表与档案共用工作台，退出后随布局销毁，搜索姓名不写入网址或浏览器存储。
+provide('caseSupervisionState', reactive({
+  filterStage: '',
+  filterGrade: '',
+  filterClassId: null,
+  filterStatus: '',
+  keyword: '',
+  scrollTop: 0,
+}))
 
 function onLogout() {
   auth.logout()
