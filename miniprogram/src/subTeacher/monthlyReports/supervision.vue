@@ -1,7 +1,7 @@
 <template>
   <view class="page">
     <WorkspaceLink />
-    <text class="title">月度评定填写状态</text>
+    <text class="title">德育月度评定填写情况</text>
     <view v-if="error">
       <text>班级和评定月份加载失败</text>
       <button size="mini" @click="load">重新加载</button>

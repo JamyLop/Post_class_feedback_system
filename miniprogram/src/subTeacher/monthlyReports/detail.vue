@@ -11,7 +11,7 @@
     </view>
     <template v-else-if="report">
       <!-- 状态信息 -->
-      <view class="card">
+      <view v-if="!isDeyu" class="card">
         <view class="status-row">
           <view class="status-tag" :class="`is-${report.status}`">
             <text class="status-text">{{ statusLabel(report.status) }}</text>
@@ -36,7 +36,7 @@
       </view>
 
       <!-- 对应任课老师填写学科评定 -->
-      <view class="card">
+      <view v-if="!isDeyu" class="card">
         <text class="card-title">学科评价</text>
         <MonthlyReportEvaluations :report="report" @saved="(updated) => { report = updated }" />
       </view>
@@ -67,6 +67,7 @@ import { useAuthStore } from '../../stores/auth'
 import { getMonthlyReport, updateMonthlyReport, publishMonthlyReport } from '../../api/monthlyReports'
 
 const auth = useAuthStore()
+const isDeyu = computed(() => auth.role === 'deyu_director')
 const report = ref(null)
 const readOnly = ref(false)
 const loading = ref(false)
@@ -87,7 +88,7 @@ function formatTime(t) {
 }
 
 onLoad((options) => {
-  readOnly.value = auth.role === 'deyu_director' || options.readonly === '1'
+  readOnly.value = isDeyu.value || options.readonly === '1'
   if (!auth.isLoggedIn) { uni.reLaunch({ url: '/pages/login/index' }); return }
   if (!['teacher', 'admin', 'subject_teacher', 'deyu_director'].includes(auth.role)) {
     uni.showToast({ title: '当前角色无权限', icon: 'none' })

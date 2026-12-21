@@ -147,7 +147,7 @@
         },
         {
           "path": "monthlyReports/supervision",
-          "style": { "navigationBarTitleText": "月度评定填写状态" }
+          "style": { "navigationBarTitleText": "德育月度评定填写情况" }
         },
         {
           "path": "monthlyReports/index",

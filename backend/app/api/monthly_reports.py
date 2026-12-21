@@ -45,6 +45,7 @@ from app.models.user import (
     User,
 )
 from app.schemas.monthly_report import (
+    DeyuMonthlyReportOut,
     MonthlyEvaluationSave,
     MonthlyEvaluationOut,
     MonthlyReportCreateIn,
@@ -414,6 +415,13 @@ def writing_status(
         db, month_label, allowed, viewer=viewer,
         student_id=student_id, keyword=keyword,
     )
+    if user.role == ROLE_DEYU_DIRECTOR:
+        # 先按班主任职责限定范围，再汇总和分页。德育应填写与是否有学科初评无关。
+        rows = [r for r in rows if r["teacher_role"] == MONTHLY_EVAL_ROLE_HEAD]
+        student_scopes = {}
+        for row in rows:
+            if row["writing_status"] != "written":
+                row["report_id"] = None
     if viewer is not None:
         period = period_info(db, user)
         stages = dict(db.query(Class.id, Class.education_stage).filter(Class.id.in_(allowed)).all())
@@ -441,9 +449,16 @@ def writing_status(
                 student_total=len(students))
 
 
-@router.get("/{report_id}", response_model=MonthlyReportOut)
+@router.get("/{report_id}", response_model=MonthlyReportOut | DeyuMonthlyReportOut)
 def get_report(report_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     r = _report_access(db, report_id, user)
+    if user.role == ROLE_DEYU_DIRECTOR:
+        if not r.final_content.strip():
+            raise HTTPException(403, "暂无可查阅的德育评定")
+        return DeyuMonthlyReportOut(
+            id=r.id, student_name=db.get(User, r.student_id).name, class_name=db.get(Class, r.class_id).name,
+            month_label=r.month_label, final_content=r.final_content,
+        )
     result = _enrich(r, db, user)
     record_family_access(db, user, "view", f"{r.month_label} 月度评定 #{r.id}",
                          student_id=r.student_id, student_name=result["student_name"])

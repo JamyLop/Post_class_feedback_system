@@ -1,6 +1,6 @@
 <template>
   <section class="page">
-    <h1>月度评定填写状态</h1>
+    <h1>德育月度评定填写情况</h1>
     <el-alert v-if="error" title="班级和评定月份加载失败" type="error" :closable="false">
       <el-button @click="load">重新加载</el-button>
     </el-alert>

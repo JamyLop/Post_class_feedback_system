@@ -101,6 +101,8 @@ def test_supervisor_stage_scope_and_read_only(client, auth, db, supervision_data
 def test_deyu_monthly_supervision_is_school_wide_and_read_only(client, auth, db, supervision_data):
     data = supervision_data
     db.get(MonthlyReport, data["reports"][1]).final_content = ""
+    db.get(MonthlyReport, data["reports"][0]).input_snapshot = {"subject": "数学"}
+    db.query(SubjectPlan).filter_by(student_case_id=data["cases"][0]).delete()
     db.commit()
     headers = auth("deyu1")
     base = "/api/monthly-reports"
@@ -108,18 +110,25 @@ def test_deyu_monthly_supervision_is_school_wide_and_read_only(client, auth, db,
     params = {"scope": "supervision", "month_label": "2026-10"}
     summary = client.get(url, headers=headers, params={**params, "view": "students"}).json()
     assert {s["class_id"] for s in summary["students"]} == set(data["classes"])
-    assert (summary["total"], summary["written"], summary["unwritten"]) == (4, 3, 1)
+    assert (summary["total"], summary["written"], summary["unwritten"]) == (2, 1, 1)
+    assert all(s["total"] == 1 and not s["initial_required"] for s in summary["students"])
     missing = client.get(url, headers=headers, params={**params, "view": "students", "writing_status": "unwritten"}).json()
     student, = missing["students"]
-    assert (student["class_id"], student["written"], student["unwritten"]) == (data["classes"][1], 1, 1)
+    assert (student["class_id"], student["written"], student["unwritten"]) == (data["classes"][1], 0, 1)
     details = client.get(url, headers=headers, params={
         **params, "class_id": student["class_id"], "student_id": student["student_id"],
     }).json()
-    assert {r["subject"]: r["writing_status"] for r in details["items"]} == {"德育": "unwritten", "数学": "written"}
-    assert all(not r["can_edit"] and r["teacher_name"] for r in details["items"])
-    report_url = f"{base}/{data['reports'][1]}"
+    row, = details["items"]
+    assert (row["subject"], row["writing_status"], row["report_id"]) == ("德育", "unwritten", None)
+    assert not row["can_edit"] and row["teacher_name"] and row["teacher_role"] == "head_teacher"
+    assert client.get(f"{base}/{data['reports'][1]}", headers=headers).status_code == 403
+    written = client.get(url, headers=headers, params={**params, "writing_status": "written", "limit": 1}).json()
+    assert written["filtered_total"] == 1 and written["items"][0]["report_id"] == data["reports"][0]
+    report_url = f"{base}/{data['reports'][0]}"
     report = client.get(report_url, headers=headers).json()
-    assert report["evaluations"][0]["content"] == "学科已填写"
+    assert report["final_content"] == "德育已填写"
+    assert not {"evaluations", "input_snapshot", "ai_content", "status"} & report.keys()
+    assert client.get(report_url, headers=auth("admin")).json()["evaluations"][0]["content"] == "学科已填写"
     assert not any(report[k] for k in ("can_evaluate", "can_manage", "can_publish"))
     for method, path, payload in [
         ("put", report_url, {"final_content": "代填"}),

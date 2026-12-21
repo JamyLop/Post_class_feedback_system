@@ -109,6 +109,20 @@ class MonthlyReportOut(BaseModel):
     evaluation_subject: str = ""
 
 
+class DeyuMonthlyReportOut(BaseModel):
+    """德育查阅只返回班主任正文，避免同一份报告中的学科评价和快照外泄。"""
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    student_name: str
+    class_name: str
+    month_label: str
+    final_content: str
+    can_manage: Literal[False] = False
+    can_publish: Literal[False] = False
+    can_evaluate: Literal[False] = False
+
+
 class MonthlyWritingStatusItem(BaseModel):
     student_id: int
     student_name: str

@@ -1,6 +1,6 @@
 <template>
   <view class="writing-query">
-    <view class="step-heading">
+    <view v-if="!isDeyu" class="step-heading">
       <button v-if="selectedStudent" size="mini" @click="backToStudents">返回学生列表</button>
       <text class="step-title">{{ selectedStudent ? `${selectedStudent.student_name} · 科目填写状态` : '学生填写进度' }}</text>
       <text class="note">{{ selectedStudent ? '第二步：选择科目' : '第一步：选择学生' }}</text>
@@ -11,14 +11,27 @@
       <view class="field"><text>填写状态</text><picker :range="statusNames" :value="statusIndex" @change="changeStatus"><view class="picker">{{ statusNames[statusIndex] }} ▾</view></picker></view>
     </view>
     <view v-if="!selectedStudent" class="search"><input v-model="keyword" placeholder="搜索学生" confirm-type="search" @confirm="query" /><button size="mini" :disabled="loading" @click="query">查询</button></view>
-    <text v-if="auth.role === 'deyu_director'" class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，已填写的评定可查看原文。` : '可按班级、月份和填写状态筛选全校学生。点击学生查看各科负责老师和评定内容。' }}</text>
+    <text v-if="isDeyu" class="note">仅统计班主任填写的德育月度评定。</text>
     <text v-else class="note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</text>
     <text v-if="fixedMonth && period" class="note">{{ classPeriodHint(period, selectedStudent?.class_id || classes[classIndex - 1]?.id) }}</text>
     <view v-if="error" class="message"><text>填写状态加载失败</text><button size="mini" @click="load">重试</button></view>
     <template v-else>
-      <text class="counts">{{ selectedStudent ? '' : `共 ${result.student_total} 名学生 · ` }}共 {{ result.total }} 项 · 已填写 {{ result.written }} 项 · 未填写 {{ result.unwritten }} 项</text>
+      <text v-if="isDeyu" class="counts">应填 {{ result.total }} 份 · 已填写 {{ result.written }} 份 · 未填写 {{ result.unwritten }} 份</text>
+      <text v-else class="counts">{{ selectedStudent ? '' : `共 ${result.student_total} 名学生 · ` }}共 {{ result.total }} 项 · 已填写 {{ result.written }} 项 · 未填写 {{ result.unwritten }} 项</text>
       <text v-if="loading" class="message">加载中…</text>
-      <text v-else-if="!(selectedStudent ? result.items : result.students)?.length" class="message">{{ selectedStudent ? '尚未建立入学评定科目，请先补充入学评定' : '当前条件下没有学生，请调整筛选条件' }}</text>
+      <text v-else-if="!(showItems ? result.items : result.students)?.length" class="message">{{ selectedStudent ? '尚未建立入学评定科目，请先补充入学评定' : '当前条件下没有学生，请调整筛选条件' }}</text>
+      <view v-else-if="isDeyu" class="results">
+        <view v-for="row in result.items" :key="`${row.class_id}-${row.student_id}`" class="result-row">
+          <view class="student-info">
+            <view class="row-title">
+              <text class="name">{{ row.student_name }}</text>
+              <text class="tag" :class="{ written: row.writing_status === 'written' }">{{ row.writing_status === 'written' ? '已填写' : '未填写' }}</text>
+            </view>
+            <text class="meta">{{ row.class_name }} · 班主任 {{ row.teacher_name }}</text>
+          </view>
+          <button v-if="row.writing_status === 'written'" size="mini" class="write-button" @click="openRow(row)">查看评定</button>
+        </view>
+      </view>
       <view v-else-if="!selectedStudent" class="results">
         <view v-for="student in result.students" :key="`${student.class_id}-${student.student_id}`" class="result-row" @click="selectStudent(student)">
           <view class="student-info">
@@ -59,14 +72,16 @@ const month = ref(props.initialMonth)
 const period = ref(null)
 const fixedMonth = computed(() => props.scope === 'teaching' && auth.user?.role !== 'admin')
 
-const statusNames = ['全部学生', '有已填写项', '有未填写项']
+const isDeyu = computed(() => auth.role === 'deyu_director')
+const statusNames = computed(() => isDeyu.value ? ['全部学生', '已填写', '未填写'] : ['全部学生', '有已填写项', '有未填写项'])
 const statusValues = ['', 'written', 'unwritten']
 const statusIndex = ref(0)
 const keyword = ref('')
 const page = ref(1)
 const selectedStudent = ref(null)
 const studentPage = ref(1)
-const pageTotal = computed(() => selectedStudent.value ? result.value.filtered_total : result.value.student_total)
+const showItems = computed(() => isDeyu.value || !!selectedStudent.value)
+const pageTotal = computed(() => showItems.value ? result.value.filtered_total : result.value.student_total)
 const loading = ref(false)
 const error = ref(false)
 const result = ref({ total: 0, written: 0, unwritten: 0, filtered_total: 0, items: [], students: [], student_total: 0 })
@@ -82,7 +97,7 @@ async function load() {
       period.value = current
       month.value = current.report_month
     }
-    const params = { scope: props.scope, month_label: month.value, view: selectedStudent.value ? 'items' : 'students', limit: 50, offset: (page.value - 1) * 50 }
+    const params = { scope: props.scope, month_label: month.value, view: showItems.value ? 'items' : 'students', limit: 50, offset: (page.value - 1) * 50 }
     // 微信 GET 会把 undefined 序列化为字符串，可选参数必须按需添加。
     if (selectedStudent.value) params.student_id = selectedStudent.value.student_id
     else params.keyword = keyword.value.trim()

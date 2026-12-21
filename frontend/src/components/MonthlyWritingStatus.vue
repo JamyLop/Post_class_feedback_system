@@ -1,6 +1,6 @@
 <template>
   <section class="writing-status" aria-label="月度评定填写状态查询">
-    <div class="step-heading">
+    <div v-if="!isDeyu" class="step-heading">
       <el-button v-if="selectedStudent && !student" @click="backToStudents">返回学生列表</el-button>
       <h2>{{ selectedStudent ? `${selectedStudent.student_name} · 科目填写状态` : '学生填写进度' }}</h2>
       <span v-if="!student">{{ selectedStudent ? '第二步：选择科目' : '第一步：选择学生' }}</span>
@@ -17,21 +17,38 @@
       <el-date-picker v-else v-model="month" aria-label="评定月份" type="month" value-format="YYYY-MM" :clearable="false" @change="query" />
       <el-select v-model="status" aria-label="填写状态" placeholder="全部学生" @change="query">
         <el-option label="全部学生" value="" />
-        <el-option label="有已填写项" value="written" />
-        <el-option label="有未填写项" value="unwritten" />
+        <el-option :label="isDeyu ? '已填写' : '有已填写项'" value="written" />
+        <el-option :label="isDeyu ? '未填写' : '有未填写项'" value="unwritten" />
       </el-select>
       <el-input v-model="keyword" aria-label="搜索学生" placeholder="搜索学生，回车查询" clearable @keyup.enter="query" @clear="query" />
       <el-button :loading="loading" @click="query">查询</el-button>
     </div>
     <p v-if="fixedMonth && period" class="query-note">{{ classPeriodHint(period, selectedStudent?.class_id || classId) }}</p>
     <p v-if="student" class="query-note">{{ student.class_name || '未分班' }}</p>
-    <p v-else-if="isDeyu" class="query-note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，已填写的评定可查看原文。` : '可按班级、月份和填写状态筛选全校学生。点击学生查看各科负责老师和评定内容。' }}</p>
+    <p v-else-if="isDeyu" class="query-note">仅统计班主任填写的德育月度评定。</p>
     <p v-else class="query-note">{{ selectedStudent ? `${selectedStudent.class_name} · ${month}，点击科目操作进入评定。` : scope === 'supervision' ? '查看本学段所有老师的填写进度；点击学生查看各科状态与评定内容。' : isAdmin ? '科目与该生入学评定一致。选择班级查看班级汇总，点击学生查看各科填写情况。' : '科目与该生入学评定一致。班主任查看全部进度，任课老师查看本人科目。' }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-button v-if="error" @click="load">重新加载</el-button>
     <template v-else>
-      <p class="counts" aria-live="polite">{{ selectedStudent ? '' : `共 ${result.student_total} 名学生 · ` }}共 {{ result.total }} 项 · 已填写 {{ result.written }} 项 · 未填写 {{ result.unwritten }} 项</p>
-      <el-table v-if="!selectedStudent" v-loading="loading" :data="result.students" empty-text="当前条件下没有学生，请调整筛选条件">
+      <p v-if="isDeyu" class="counts" aria-live="polite">应填 {{ result.total }} 份 · 已填写 {{ result.written }} 份 · 未填写 {{ result.unwritten }} 份</p>
+      <p v-else class="counts" aria-live="polite">{{ selectedStudent ? '' : `共 ${result.student_total} 名学生 · ` }}共 {{ result.total }} 项 · 已填写 {{ result.written }} 项 · 未填写 {{ result.unwritten }} 项</p>
+      <el-table v-if="isDeyu" v-loading="loading" :data="result.items" empty-text="没有符合条件的学生">
+        <el-table-column prop="student_name" label="学生" min-width="100" />
+        <el-table-column prop="class_name" label="班级" min-width="120" />
+        <el-table-column prop="teacher_name" label="班主任" min-width="110" />
+        <el-table-column label="德育评定" width="120">
+          <template #default="{ row }">
+            <el-tag :type="row.writing_status === 'written' ? 'success' : 'warning'">{{ row.writing_status === 'written' ? '已填写' : '未填写' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button v-if="row.writing_status === 'written'" link type="primary" :disabled="loading || opening" @click="openEditor(row)">查看德育评定</el-button>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-table v-else-if="!selectedStudent" v-loading="loading" :data="result.students" empty-text="当前条件下没有学生，请调整筛选条件">
         <el-table-column label="学生" min-width="100"><template #default="{ row }"><el-button link type="primary" :disabled="loading" @click="selectStudent(row)">{{ row.student_name }}</el-button></template></el-table-column>
         <el-table-column prop="class_name" label="班级" min-width="120" />
         <el-table-column label="未填写项数" min-width="130"><template #default="{ row }"><el-tag :type="row.initial_required || row.unwritten ? 'warning' : 'success'">{{ row.initial_required ? '待建立入学评定' : row.unwritten ? `${row.unwritten} 项未填写` : '全部已填写' }}</el-tag></template></el-table-column>
@@ -90,14 +107,15 @@ const result = ref({ total: 0, written: 0, unwritten: 0, filtered_total: 0, item
 const studentSelection = ref(null)
 const selectedStudent = computed(() => props.student || studentSelection.value)
 const studentPage = ref(1)
-const pageTotal = computed(() => selectedStudent.value ? result.value.filtered_total : result.value.student_total)
+const isDeyu = computed(() => auth.role === 'deyu_director')
+const showItems = computed(() => isDeyu.value || !!selectedStudent.value)
+const pageTotal = computed(() => showItems.value ? result.value.filtered_total : result.value.student_total)
 const error = ref('')
 const loading = ref(false)
 const opening = ref(false)
 const editing = ref(false)
 const saving = ref(false)
 const current = ref(null)
-const isDeyu = computed(() => auth.role === 'deyu_director')
 const readOnly = computed(() => props.scope === 'supervision' || current.value?.can_edit === false)
 const content = ref('')
 let requestId = 0
@@ -113,7 +131,7 @@ async function load() {
       period.value = current
       month.value = current.report_month
     }
-    const data = await listMonthlyWritingStatus({ scope: props.scope, month_label: month.value, class_id: selectedStudent.value?.class_id || classId.value || undefined, view: selectedStudent.value ? 'items' : 'students', student_id: selectedStudent.value?.student_id, writing_status: selectedStudent.value ? undefined : status.value || undefined, keyword: selectedStudent.value ? undefined : keyword.value.trim(), offset: (page.value - 1) * 50, limit: 50 })
+    const data = await listMonthlyWritingStatus({ scope: props.scope, month_label: month.value, class_id: selectedStudent.value?.class_id || classId.value || undefined, view: showItems.value ? 'items' : 'students', student_id: selectedStudent.value?.student_id, writing_status: selectedStudent.value ? undefined : status.value || undefined, keyword: selectedStudent.value ? undefined : keyword.value.trim(), offset: (page.value - 1) * 50, limit: 50 })
     if (id === requestId) {
       result.value = data
       const lastPage = Math.max(1, Math.ceil(pageTotal.value / 50))
