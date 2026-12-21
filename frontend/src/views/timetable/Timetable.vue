@@ -14,7 +14,7 @@
 
     <div v-if="canSchedule" class="filters">
       <el-select v-model="classFilter" clearable filterable placeholder="全部班级" @change="load"><el-option v-for="item in classes" :key="item.id" :label="item.name" :value="item.id" /><el-option v-for="name in classLabels" :key="name" :label="name" :value="name" /></el-select>
-      <el-select v-model="filters.teacher_id" clearable filterable placeholder="全部任课老师" @change="load"><el-option v-for="item in teachers" :key="item.id" :label="teacherLabel(item)" :value="item.id" /></el-select>
+      <el-select v-model="filters.teacher_id" clearable filterable placeholder="全部任课老师" @change="load"><el-option v-for="item in subjectTeachers" :key="item.id" :label="teacherLabel(item)" :value="item.id" /></el-select>
       <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
     </div>
 
@@ -110,7 +110,12 @@ const form = reactive({ class_id: null, teacher_id: null, subject: '', weekday: 
 const periodForm = reactive({ start_time: '', end_time: '' })
 const weekdays = [{ value: 1, label: '星期一', short: '周一' }, { value: 2, label: '星期二', short: '周二' }, { value: 3, label: '星期三', short: '周三' }, { value: 4, label: '星期四', short: '周四' }, { value: 5, label: '星期五', short: '周五' }, { value: 6, label: '星期六', short: '周六' }, { value: 7, label: '星期日', short: '周日' }]
 const weekdayLabel = (value) => weekdays.find(day => day.value === value)?.label || `星期${value}`
-const teacherLabel = (teacher) => teacher.subject ? `${teacher.name}（${teacher.subject}）` : teacher.name
+// 筛选只列任课老师。排课表单仍需保留本班班主任，供班会等课程使用。
+const subjectTeachers = computed(() => teachers.value.filter(teacher => teacher.role === 'subject_teacher'))
+const teacherLabel = (teacher) => {
+  const label = teacher.role === 'teacher' ? '班主任' : teacher.subject
+  return label ? `${teacher.name}（${label}）` : teacher.name
+}
 const assignedTeachers = computed(() => {
   const cls = classes.value.find(item => item.id === form.class_id)
   return teachers.value.filter(t => cls?.teacher_ids.includes(t.id))
