@@ -1,13 +1,20 @@
 <template>
   <section class="page supervision-page">
-    <header><h1>{{ auth.user?.supervisor_stage }}主管工作台</h1><p>查看本学段所有老师的月度评定填写状态与学生月考成绩。</p></header>
+    <header><h1>{{ auth.user?.supervisor_stage }}主管工作台</h1><p>查看本学段月度评定填写状态和学生月考成绩，编排本学段课程。</p></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button @click="load">重新加载</el-button></el-alert>
     <el-skeleton v-else-if="loading" :rows="5" animated />
     <template v-else-if="allowed">
-      <MonthlyWritingStart />
-      <el-tabs v-model="tab"><el-tab-pane label="月度评定填写状态" name="writing" /><el-tab-pane label="月考成绩" name="exams" /></el-tabs>
-      <MonthlyWritingStatus v-if="tab === 'writing'" :classes="classes" scope="supervision" />
-      <MonthlyExamOverview v-else :classes="classes" scope="supervision" />
+      <el-tabs v-model="tab">
+        <el-tab-pane label="月度评定填写状态" name="writing" />
+        <el-tab-pane label="月考成绩" name="exams" />
+        <el-tab-pane label="学段排课" name="timetable" />
+      </el-tabs>
+      <template v-if="tab === 'writing'">
+        <MonthlyWritingStart />
+        <MonthlyWritingStatus :classes="classes" scope="supervision" />
+      </template>
+      <MonthlyExamOverview v-else-if="tab === 'exams'" :classes="classes" scope="supervision" />
+      <Timetable v-else-if="tab === 'timetable'" stage-scheduling />
     </template>
   </section>
 </template>
@@ -18,6 +25,7 @@ import { useAuthStore } from '../../stores/auth'
 import { listSupervisionClasses } from '../../api/users'
 import MonthlyWritingStatus from '../../components/MonthlyWritingStatus.vue'
 import MonthlyExamOverview from '../../components/MonthlyExamOverview.vue'
+import Timetable from '../timetable/Timetable.vue'
 const auth = useAuthStore()
 const classes = ref([]), loading = ref(true), error = ref(''), allowed = ref(false), tab = ref('writing')
 async function load() {

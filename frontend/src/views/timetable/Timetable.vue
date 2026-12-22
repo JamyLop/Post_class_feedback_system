@@ -1,12 +1,11 @@
 <template>
-  <section class="page timetable-page">
-    <header class="page-header" :class="{ 'personal-header': !canSchedule }">
+  <section class="timetable-page" :class="{ page: !stageScheduling }">
+    <header class="page-header" :class="{ 'compact-header': !canSchedule || stageScheduling }">
       <div>
-        <h1>{{ canSchedule ? (stage || '全校') + '课表编排' : '个人周课表' }}</h1>
+        <h1 v-if="!stageScheduling">{{ canSchedule ? '全校课表编排' : '个人周课表' }}</h1>
         <p v-if="canSchedule">按班级或教师筛选周课表，同一时段的课程会一起显示。</p>
       </div>
       <div class="toolbar">
-        <el-switch v-if="stage" v-model="personal" active-text="我的课表" inactive-text="学段排课" @change="load" />
         <el-button v-if="canReadEvaluations" @click="observations.open()">{{ principal ? '听课记录与评价' : '课堂评价' }}</el-button>
         <el-button v-if="canSchedule && !filters.class_label" type="primary" :icon="Plus" @click="openCell(1, 1)">新增课程</el-button>
       </div>
@@ -87,14 +86,15 @@ import PersonalTimetable from './PersonalTimetable.vue'
 import { timetableOptions, createTimetableEntry, deleteTimetableEntry, listTimetable, myTimetable, updateTimetableEntry } from '../../api/timetables'
 import { listPeriodTimes, updatePeriodTime } from '../../api/period_times'
 
+const props = defineProps({ stageScheduling: Boolean })
 const auth = useAuthStore()
 const observations = ref(null)
 const principal = computed(() => auth.role === 'admin')
 const canReadEvaluations = computed(() => ['admin', 'subject_teacher', 'teacher'].includes(auth.role))
 const schoolManager = computed(() => principal.value || auth.role === 'deyu_director')
-const stage = computed(() => auth.role === 'subject_teacher' && ['初中', '高中'].includes(auth.user?.supervisor_stage) ? auth.user.supervisor_stage : '')
-const personal = ref(false)
-const canSchedule = computed(() => schoolManager.value || (!!stage.value && !personal.value))
+const canSchedule = computed(() => schoolManager.value || (
+  props.stageScheduling && auth.role === 'subject_teacher' && ['初中', '高中'].includes(auth.user?.supervisor_stage)
+))
 const entries = ref([]), classes = ref([]), teachers = ref([]), periodTimesMap = ref({}), loading = ref(false), saving = ref(false), periodSaving = ref(false), dialogVisible = ref(false), editingId = ref(null), editingPeriod = ref(null)
 const filters = reactive({ class_id: null, teacher_id: null, class_label: null })
 const classLabels = ref([])
@@ -190,7 +190,6 @@ async function save() {
 }
 async function remove(row) { try { await ElMessageBox.confirm(`确认删除「${row.class_name} ${weekdayLabel(row.weekday)}第${row.period}节 ${row.subject}」？`, '删除课程', { type: 'warning' }); await deleteTimetableEntry(row.id); ElMessage.success('课程已删除'); await load() } catch {} }
 onMounted(async () => {
-  if (auth.role === 'subject_teacher') await auth.refreshMe()
   await Promise.all([loadOptions(), load()])
 })
 </script>
@@ -217,9 +216,9 @@ h1 { margin:0 0 6px; color:var(--ink); font-size:22px; } p { margin:0; color:#64
 .lesson .course-subject, .lesson .course-meta { white-space:normal; overflow-wrap:anywhere; }
 .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 .period-time-hint { margin-top:4px; font-size:12px; color:#64748b; }
-.personal-header { margin-bottom:0; align-items:center; flex-wrap:wrap; }
-.personal-header h1 { margin:0; }
+.compact-header { margin-bottom:0; align-items:center; flex-wrap:wrap; }
+.compact-header h1 { margin:0; }
 @media (prefers-reduced-motion: reduce) { .course-cell, .empty-slot { transition:none; } }
 @media (max-width: 680px) { .page-header { display:grid; }.form-grid { grid-template-columns:1fr; }.schedule-title > div { align-items:flex-start; flex-direction:column; gap:3px; } }
-@media (max-width: 680px) { .personal-header { display:flex; gap:10px; } }
+@media (max-width: 680px) { .compact-header { display:flex; gap:10px; } }
 </style>
