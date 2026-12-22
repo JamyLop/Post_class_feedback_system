@@ -2,9 +2,15 @@
   <div class="page admin-subject-page">
     <div class="page-header"><div><h1 class="page-title">任课老师与班级关联</h1><p class="header-desc">分配班级与学科，教师变动时可直接调整并交接在用方案。</p></div><el-button type="primary" :loading="opening === 'create'" :disabled="!!opening" @click="openCreate">新增关联</el-button></div>
     <div class="table-card">
-      <el-input v-model="keyword" class="search-input" aria-label="搜索任课关联" placeholder="搜索班级、学科、老师或账号" clearable />
+      <div class="link-filters">
+        <el-select v-model="filterClassId" class="class-filter" aria-label="筛选班级" placeholder="全部班级" filterable clearable>
+          <el-option label="全部班级" value="" />
+          <el-option v-for="item in classOptions" :key="item.id" :label="item.name" :value="item.id" />
+        </el-select>
+        <el-input v-model="keyword" class="search-input" aria-label="搜索任课关联" placeholder="班级、学科、老师或账号" clearable />
+      </div>
       <div v-if="loadError" class="load-error" role="alert">任课关联加载失败，请重试。<el-button link type="primary" @click="load">重新加载</el-button></div>
-      <el-table class="desktop-links" :data="filteredLinks" v-loading="loading" :empty-text="keyword ? '没有匹配的任课关联' : '暂无任课关联，请先新增关联'">
+      <el-table class="desktop-links" :data="filteredLinks" v-loading="loading" :empty-text="emptyText">
       <el-table-column prop="class_name" label="班级" min-width="150" />
       <el-table-column prop="subject" label="所带学科" min-width="110" />
       <el-table-column prop="teacher_name" label="任课老师" min-width="140" />
@@ -12,7 +18,7 @@
       <el-table-column label="操作" width="190" fixed="right"><template #default="{ row }"><el-button v-if="canAdjust(row)" link type="primary" :loading="opening === row.id" :disabled="!!opening" @click="openAdjust(row)">调整老师</el-button><el-button link type="danger" :disabled="!!opening" @click="remove(row)">解除关联</el-button></template></el-table-column>
       </el-table>
       <div class="mobile-links" v-loading="loading">
-        <p v-if="!filteredLinks.length && !loading" class="empty-links">{{ keyword ? '没有匹配的任课关联' : '暂无任课关联，请先新增关联' }}</p>
+        <p v-if="!filteredLinks.length && !loading" class="empty-links">{{ emptyText }}</p>
         <ul v-else aria-label="任课关联列表">
           <li v-for="row in filteredLinks" :key="row.id">
             <strong>{{ row.class_name }} · {{ row.subject || '班主任' }}</strong>
@@ -61,9 +67,19 @@ const selected = ref(null); const adjustVisible = ref(false); const adjustError 
 const form = reactive({ class_id: null, teacher_id: null, subject: '' })
 const adjustForm = reactive({ teacher_id: null, reason: '' })
 const createTeachers = computed(() => teachers.value.filter(item => item.role === 'subject_teacher'))
+const filterClassId = ref('')
+const classOptions = computed(() => {
+  const names = new Map(links.value.map(row => [row.class_id, row.class_name]))
+  return Array.from(names, ([id, name]) => ({ id, name: name || `班级 #${id}` }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+})
+const emptyText = computed(() => filterClassId.value || keyword.value.trim() ? '没有匹配的任课关联' : '暂无任课关联，请先新增关联')
 const filteredLinks = computed(() => {
   const query = keyword.value.trim().toLowerCase()
-  return links.value.filter(row => !query || [row.class_name, row.subject, row.teacher_name, row.teacher_username].some(value => String(value || '').toLowerCase().includes(query)))
+  return links.value.filter(row => {
+    if (filterClassId.value && row.class_id !== filterClassId.value) return false
+    return !query || [row.class_name, row.subject, row.teacher_name, row.teacher_username].some(value => String(value || '').toLowerCase().includes(query))
+  })
 })
 const replacementTeachers = computed(() => {
   const row = selected.value
@@ -75,7 +91,12 @@ const teacherLabel = item => `${item.name}（${item.username}）${item.role === 
 const canAdjust = row => row.role === 'subject_teacher' && row.subject?.trim() && row.subject.trim() !== '德育'
 async function load() {
   loading.value = true; loadError.value = false
-  try { links.value = await listClassTeacherLinks() }
+  try {
+    links.value = await listClassTeacherLinks()
+    if (filterClassId.value && !classOptions.value.some(item => item.id === filterClassId.value)) {
+      filterClassId.value = ''
+    }
+  }
   catch { loadError.value = true }
   finally { loading.value = false }
 }
@@ -146,7 +167,9 @@ onMounted(load)
 .page-title{margin:0 0 4px;font-size:var(--font-size-page-title);color:var(--ink)}
 .header-desc{margin:0;color:#445269;font-size:13.5px;line-height:1.6}
 .table-card{min-width:0;background:#fff;border:1px solid #e2e8f0;border-radius:var(--radius);padding:16px 18px}
-.search-input{max-width:360px;margin-bottom:16px}
+.link-filters{display:flex;gap:12px;margin-bottom:16px}
+.class-filter{max-width:220px}
+.search-input{max-width:360px}
 .mobile-links{display:none}
 .load-error,.adjust-error{color:#b42318;font-size:14px;line-height:1.6}
 .assignment-summary{margin:0;display:flex;flex-direction:column;gap:12px}
@@ -157,6 +180,8 @@ onMounted(load)
 .field-note{margin:6px 0 0;color:#445269;font-size:13px;line-height:1.6}
 .teacher-link-dialog :deep(.el-select){width:100%}
 @media(max-width:600px){
+  .link-filters{flex-direction:column;gap:8px}
+  .class-filter,.search-input{max-width:none}
   .page-header{flex-wrap:wrap}.table-card{padding:12px;overflow:hidden}.assignment-summary>div{grid-template-columns:1fr;gap:4px}
   .desktop-links{display:none}.mobile-links{display:block;min-height:64px}
   .mobile-links ul{list-style:none;padding:0;margin:0}
