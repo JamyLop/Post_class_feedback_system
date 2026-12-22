@@ -145,3 +145,33 @@ def test_import_preserves_parallel_lessons_and_class_labels(client, auth, db, se
     plan = client.post("/api/lesson-observations", headers=auth("admin"),
                        json={"entry_id": mine[1]["id"], "lesson_date": "2026-12-21"})
     assert plan.status_code == 200 and plan.json()["class_name"] == "艺考班"
+
+
+def test_self_study_optional_assignment_and_permissions(client, auth, seed_users, db):
+    admin = auth("admin")
+    teacher = auth("teacher1")
+    cid = client.post("/api/classes", headers=admin, json=_class_payload(seed_users["teacher1"])).json()["id"]
+    body = dict(class_id=cid, subject="自主练习", weekday=1, period=11)
+    db.add(User(username="junior", name="初中主管", role=ROLE_SUBJECT_TEACHER, supervisor_stage="初中",
+                password_hash=hash_password("test123456")))
+    db.commit()
+    junior = auth("junior")
+    assert client.post("/api/timetables", headers=junior, json=body).status_code == 403
+    created = client.post("/api/timetables", headers=admin, json=body)
+    assert created.status_code == 200
+    row = created.json()
+    assert row["teacher_id"] is None and row["teacher_name"] == ""
+    path = "/api/timetables/" + str(row["id"])
+    assert client.get("/api/timetables/mine", headers=teacher).json() == []
+    assert client.get("/api/timetables", headers=junior).json() == []
+    assert client.put(path, headers=junior, json={"teacher_id": None}).status_code == 403
+    assert client.post("/api/lesson-observations", headers=admin,
+                       json={"entry_id": row["id"], "lesson_date": "2026-12-21"}).status_code == 422
+    assert client.put(path, headers=admin, json={"teacher_id": seed_users["teacher2"]}).status_code == 422
+    assert client.put(path, headers=admin, json={"teacher_id": seed_users["teacher1"]}).status_code == 200
+    assert client.put(path, headers=admin, json={"subject": "自习"}).json()["teacher_id"] == seed_users["teacher1"]
+    assert len(client.get("/api/timetables/mine", headers=teacher).json()) == 1
+    assert client.put(path, headers=admin, json={"teacher_id": None}).json()["teacher_id"] is None
+    assert client.put(path, headers=admin, json={"subject": None}).status_code == 422
+    assert client.get("/api/timetables/mine", headers=teacher).json() == []
+    assert client.post("/api/timetables", headers=admin, json={**body, "teacher_id": None, "period": 12}).status_code == 200

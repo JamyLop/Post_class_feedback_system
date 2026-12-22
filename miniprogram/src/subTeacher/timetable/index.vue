@@ -14,10 +14,10 @@
     <view v-if="isScheduler && showForm" class="card">
       <view class="card-head"><text class="card-title">{{ editingId ? '编辑课程' : '新增课程' }}</text><text class="link" @click="resetForm">取消</text></view>
       <view class="form">
-        <view class="field"><text class="label">班级 <text class="required">*</text></text><picker :range="classOptions" range-key="name" :value="classIndex" @change="onClassChange"><view class="picker"><text>{{ classLabel }}</text><text>⌄</text></view></picker></view>
-        <view class="field"><text class="label">授课教师 <text class="required">*</text></text><picker :range="teacherOptions" range-key="label" :value="teacherIndex" @change="onTeacherChange"><view class="picker"><text>{{ teacherLabel }}</text><text>⌄</text></view></picker><text class="hint">仅可保存已分配到该班级的班主任或任课老师。</text></view>
+        <view class="field"><text class="label">班级 <text class="required">*</text></text><view v-if="importedLabel" class="picker">{{ importedLabel }}</view><picker v-else :range="classOptions" range-key="name" :value="classIndex" @change="onClassChange"><view class="picker"><text>{{ classLabel }}</text><text>⌄</text></view></picker></view>
+        <view class="field"><text class="label">授课教师（选填）</text><picker :range="teacherOptions" range-key="label" :value="teacherIndex" @change="onTeacherChange"><view class="picker"><text>{{ teacherLabel }}</text><text>⌄</text></view></picker><text class="hint">自习等课程可不选教师。</text></view>
         <view class="field"><text class="label">课程名称 <text class="required">*</text></text><input v-model="form.subject" class="input" placeholder="如：数学" /></view>
-        <view class="two"><view class="field"><text class="label">星期 <text class="required">*</text></text><picker :range="weekdays" range-key="label" :value="weekdayIndex" @change="onWeekdayChange"><view class="picker"><text>{{ weekdayLabel }}</text><text>⌄</text></view></picker></view><view class="field"><text class="label">节次 <text class="required">*</text></text><picker :range="periodOptions" :value="periodIndex" @change="onPeriodChange"><view class="picker"><view><text>第 {{ form.period }} 节</text><text v-if="periodLabel(form.period)" class="picker-time">{{ periodLabel(form.period) }}</text></view><text>⌄</text></view></picker></view></view>
+        <view class="two"><view class="field"><text class="label">星期 <text class="required">*</text></text><picker :range="weekdays" range-key="label" :value="weekdayIndex" @change="onWeekdayChange"><view class="picker"><text>{{ weekdayLabel }}</text><text>⌄</text></view></picker></view><view class="field"><text class="label">节次 <text class="required">*</text></text><view v-if="form.period > 12" class="picker">{{ periodLabel(form.period) }}</view><picker v-else :range="periodOptions" :value="periodIndex" @change="onPeriodChange"><view class="picker"><view><text>第 {{ form.period }} 节</text><text v-if="periodLabel(form.period)" class="picker-time">{{ periodLabel(form.period) }}</text></view><text>⌄</text></view></picker></view></view>
         <view class="field"><text class="label">上课地点</text><input v-model="form.classroom" class="input" placeholder="如：201教室" /></view>
         <button class="btn-primary" :loading="saving" :disabled="saving" @click="save">{{ editingId ? '保存修改' : '保存排课' }}</button>
       </view>
@@ -45,11 +45,11 @@
         <view class="course-main">
           <text class="course">{{ row.subject }}</text>
           <text class="meta">{{ weekday(row.weekday) }} · {{ row.period <= 12 ? '第' + row.period + '节' : '其他时段' }}<text v-if="periodLabel(row.period, row)"> · {{ periodLabel(row.period, row) }}</text></text>
-          <text class="meta">{{ row.class_name }} · {{ row.teacher_name }}<text v-if="row.classroom"> · {{ row.classroom }}</text></text>
+          <text class="meta">{{ row.class_name }} <text v-if="row.teacher_name">· {{ row.teacher_name }}</text><text v-if="row.classroom"> · {{ row.classroom }}</text></text>
         </view>
         <view v-if="isScheduler" class="actions">
-          <text v-if="auth.role === 'admin'" class="link" @click="goObserve(row)">去听课</text>
-          <text v-if="row.class_id && row.period <= 12 && canEdit(row)" class="link" @click="startEdit(row)">编辑</text>
+          <text v-if="auth.role === 'admin' && row.teacher_id" class="link" @click="goObserve(row)">去听课</text>
+          <text v-if="!row.teacher_id || (row.class_id && row.period <= 12 && canEdit(row))" class="link" @click="startEdit(row)">编辑</text>
           <text class="delete" @click="remove(row)">删除</text>
         </view>
       </view>
@@ -92,7 +92,7 @@ const classOptions = ref([{ id: null, name: '请选择班级' }])
 const teachers = ref([])
 const teacherOptions = computed(() => {
   const ids = classOptions.value[classIndex.value]?.teacher_ids || []
-  return [{ id: null, label: form.class_id ? '请选择授课教师' : '请先选择班级' }, ...teachers.value.filter(t => ids.includes(t.id))]
+  return [{ id: null, label: form.class_id ? '不指定教师' : '请先选择班级' }, ...teachers.value.filter(t => ids.includes(t.id))]
 })
 const weekdays = [{ value: 1, label: '星期一' }, { value: 2, label: '星期二' }, { value: 3, label: '星期三' }, { value: 4, label: '星期四' }, { value: 5, label: '星期五' }, { value: 6, label: '星期六' }, { value: 7, label: '星期日' }]
 const loadFailed = ref(false)
@@ -146,6 +146,7 @@ function resetFilters() {
 }
 const periodTimes = ref([])
 const periodOptions = computed(() => periodTimes.value.length ? periodTimes.value.map(item => item.period).filter(p => p <= 12) : Array.from({ length: 12 }, (_, index) => index + 1))
+const importedLabel = ref('')
 const form = reactive({ class_id: null, teacher_id: null, subject: '', weekday: 1, period: 1, classroom: '' })
 const classIndex = computed(() => Math.max(0, classOptions.value.findIndex(item => item.id === form.class_id)))
 const teacherIndex = computed(() => Math.max(0, teacherOptions.value.findIndex(item => item.id === form.teacher_id)))
@@ -191,10 +192,10 @@ async function loadData() {
     loading.value = false
   }
 }
-function resetForm() { showForm.value = false; editingId.value = null; Object.assign(form, { class_id: null, teacher_id: null, subject: '', weekday: 1, period: 1, classroom: '' }) }
+function resetForm() { importedLabel.value = ''; showForm.value = false; editingId.value = null; Object.assign(form, { class_id: null, teacher_id: null, subject: '', weekday: 1, period: 1, classroom: '' }) }
 function canEdit(row) { return classOptions.value.find(c => c.id === row.class_id)?.teacher_ids.includes(row.teacher_id) }
-function startEdit(row) { showForm.value = true; editingId.value = row.id; Object.assign(form, { class_id: row.class_id, teacher_id: row.teacher_id, subject: row.subject, weekday: row.weekday, period: row.period, classroom: row.classroom || '' }); uni.pageScrollTo({ scrollTop: 0, duration: 200 }) }
-async function save() { if (!form.class_id || !form.teacher_id || !form.subject.trim()) return uni.showToast({ title: '请完整填写班级、教师和课程名称', icon: 'none' }); saving.value = true; try { const payload = { ...form, subject: form.subject.trim(), classroom: form.classroom.trim() }; if (editingId.value) await updateTimetableEntry(editingId.value, payload); else await createTimetableEntry(payload); uni.showToast({ title: '课表已保存', icon: 'success' }); resetForm(); await loadData() } catch (_) {} finally { saving.value = false } }
+function startEdit(row) { importedLabel.value = row.class_id ? '' : row.class_name; showForm.value = true; editingId.value = row.id; Object.assign(form, { class_id: row.class_id, teacher_id: row.teacher_id, subject: row.subject, weekday: row.weekday, period: row.period, classroom: row.classroom || '' }); uni.pageScrollTo({ scrollTop: 0, duration: 200 }) }
+async function save() { if ((!form.class_id && !importedLabel.value) || !form.subject.trim()) return uni.showToast({ title: '请填写班级和课程名称', icon: 'none' }); saving.value = true; try { const payload = { ...form, teacher_id: form.teacher_id ?? null, subject: form.subject.trim(), classroom: form.classroom.trim() }; if (importedLabel.value) delete payload.class_id; if (payload.period > 12) delete payload.period; if (editingId.value) await updateTimetableEntry(editingId.value, payload); else await createTimetableEntry(payload); uni.showToast({ title: '课表已保存', icon: 'success' }); resetForm(); await loadData() } catch (_) {} finally { saving.value = false } }
 function remove(row) { uni.showModal({ title: '删除课程', content: `确认删除“${row.class_name} ${weekday(row.weekday)}第${row.period}节 ${row.subject}”吗？`, success: async ({ confirm }) => { if (!confirm) return; try { await deleteTimetableEntry(row.id); uni.showToast({ title: '已删除', icon: 'success' }); await loadData() } catch (_) {} } }) }
 function guardRole() { if (!auth.isLoggedIn) { uni.reLaunch({ url: '/pages/login/index' }); return false }; if (!['teacher', 'subject_teacher', 'deyu_director', 'admin'].includes(auth.role)) { uni.showToast({ title: '当前角色无权限', icon: 'none' }); return false }; return true }
 onShow(async () => {

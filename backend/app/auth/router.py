@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.deps import get_current_user
+from app.auth.workbench import router as workbench_router
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import ALGORITHM, create_access_token, hash_password, verify_password
@@ -29,6 +30,7 @@ from app.services.family_access import record_family_access
 from app.services.student_case_service import family_student_ids
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+router.include_router(workbench_router)
 
 logger = logging.getLogger(__name__)
 

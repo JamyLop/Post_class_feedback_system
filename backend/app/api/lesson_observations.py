@@ -62,6 +62,8 @@ def plan_observation(body: ObservationCreate, db: Session = Depends(get_db), use
     entry = db.get(TimetableEntry, body.entry_id, with_for_update=True)
     if not entry:
         raise HTTPException(status_code=404, detail="课程不存在，请刷新课表")
+    if entry.teacher_id is None:
+        raise HTTPException(status_code=422, detail="未指定授课教师，无法登记听课")
     if entry.weekday != body.lesson_date.isoweekday():
         raise HTTPException(status_code=422, detail="听课日期与课程星期不符")
     record = db.query(LessonObservation).filter_by(

@@ -10,8 +10,18 @@
       <text class="loading-text">加载中...</text>
     </view>
     <template v-else>
+      <view v-if="links.length" class="filters">
+        <picker class="class-filter" :range="filterClasses" range-key="name" :value="filterIndex" @change="onFilterChange">
+          <view class="picker">
+            <text class="filter-name">{{ filterClasses[filterIndex].name }}</text>
+            <text class="picker-arrow">⌄</text>
+          </view>
+        </picker>
+        <text class="filter-count">共 {{ filteredLinks.length }} 条</text>
+        <text v-if="filterClassId !== null" class="reset-filter" @click="filterClassId = null">重置</text>
+      </view>
       <view v-if="links.length" class="card">
-        <view v-for="(row, idx) in links" :key="row.id" class="link-row" :class="{ 'has-border': idx > 0 }">
+        <view v-for="(row, idx) in filteredLinks" :key="row.id" class="link-row" :class="{ 'has-border': idx > 0 }">
           <view class="link-info">
             <text class="link-name">{{ row.class_name || '—' }} · {{ row.subject || '—' }}</text>
             <text class="link-meta">{{ row.teacher_name || '—' }}{{ row.teacher_username ? `（${row.teacher_username}）` : '' }}</text>
@@ -75,6 +85,22 @@ const teachers = ref([])
 const visible = ref(false)
 const form = ref({ class_id: null, teacher_id: null, subject: '' })
 
+const filterClassId = ref(null)
+const filterClasses = computed(() => {
+  const names = new Map(links.value.map(row => [row.class_id, row.class_name]))
+  const options = Array.from(names, ([id, name]) => ({ id, name: name || `班级 #${id}` }))
+  options.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+  return [{ id: null, name: '全部班级' }, ...options]
+})
+const filterIndex = computed(() => Math.max(0, filterClasses.value.findIndex(item => item.id === filterClassId.value)))
+const filteredLinks = computed(() => filterClassId.value === null
+  ? links.value
+  : links.value.filter(row => row.class_id === filterClassId.value))
+
+function onFilterChange(e) {
+  filterClassId.value = filterClasses.value[Number(e.detail.value)]?.id ?? null
+}
+
 const classLabel = computed(() => classes.value.find(c => c.id === form.value.class_id)?.name || '选择班级')
 const teacherLabel = computed(() => teachers.value.find(u => u.id === form.value.teacher_id)?.name || '选择任课老师')
 function onClassPick(e) { form.value.class_id = classes.value[e.detail.value]?.id ?? null }
@@ -90,7 +116,11 @@ function guardRole() {
 
 async function load() {
   loading.value = true
-  try { links.value = await listClassTeacherLinks() } catch (_) { links.value = [] } finally { loading.value = false }
+  try {
+    links.value = await listClassTeacherLinks()
+    // 解除该班最后一条关联后，选择器与列表一起回到全部班级。
+    if (filterIndex.value === 0) filterClassId.value = null
+  } catch (_) { links.value = [] } finally { loading.value = false }
 }
 
 async function openCreate() {
@@ -144,6 +174,11 @@ onShow(() => { if (guardRole()) load() })
 .p { display: block; margin-top: 8rpx; font-size: 25rpx; color: var(--mp-muted); line-height: 1.6; }
 .loading-bar { text-align: center; padding: 48rpx; }
 .loading-text { color: var(--mp-muted); font-size: 26rpx; }
+.filters { display: flex; align-items: center; gap: 20rpx; font-size: 26rpx; }
+.class-filter { flex: 1; min-width: 0; }
+.filter-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filter-count { color: var(--mp-muted); }
+.reset-filter { padding: 20rpx 8rpx; color: var(--mp-primary); font-weight: 600; }
 .card { background: #fff; border-radius: 16rpx; padding: 8rpx 24rpx; }
 .link-row { display: flex; align-items: center; gap: 16rpx; padding: 20rpx 0; }
 .link-row.has-border { border-top: 2rpx solid var(--mp-soft); }

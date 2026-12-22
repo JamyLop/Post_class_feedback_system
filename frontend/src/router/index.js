@@ -3,6 +3,7 @@ import { useAuthStore } from '../stores/auth'
 import { homeForRole } from './roleHome'
 
 const routes = [
+  { path: '/console-login', component: () => import('../views/ConsoleLogin.vue') },
   { path: '/login', component: () => import('../views/Login.vue') },
   { path: '/register', component: () => import('../views/Register.vue') },
   {
@@ -107,7 +108,7 @@ const router = createRouter({
 
 router.beforeEach((to) => {
   const auth = useAuthStore()
-  const publicPaths = ['/login', '/register']
+  const publicPaths = ['/login', '/register', '/console-login']
   if (!publicPaths.includes(to.path) && !auth.isLoggedIn) {
     return '/login'
   }

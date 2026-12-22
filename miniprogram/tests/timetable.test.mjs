@@ -156,3 +156,25 @@ test('无关角色直接打开评价页不会请求记录', async () => {
   assert.ok(redirected)
   assert.equal(queried, false)
 })
+
+test('自习无需授课教师，编辑可清空教师并保留导入班级', async () => {
+  const saves = []
+  const ctx = mount('index', 'form, save, startEdit, onTeacherChange, canEdit', {
+    useAuthStore: () => ({ role: 'admin', isLoggedIn: true }),
+    listTimetable: async () => [],
+    createTimetableEntry: async body => saves.push(body),
+    updateTimetableEntry: async (id, body) => saves.push(body),
+  })
+  const view = ctx.page
+  Object.assign(view.form, { class_id: 1, subject: '自主练习' })
+  await view.save()
+  assert.equal(saves[0].teacher_id, null)
+  view.startEdit({ id: 3, class_id: 1, teacher_id: 2, weekday: 1, period: 2, subject: '自习' })
+  view.onTeacherChange({detail: {value: 0}})
+  await view.save()
+  assert.equal(saves[1].teacher_id, null)
+  view.startEdit({ id: 4, class_id: null, class_name: '艺考班', teacher_id: null, weekday: 2, period: 13, subject: '英语早读' })
+  await view.save()
+  assert.equal(saves[2].subject, '英语早读')
+  assert.ok(!('period' in saves[2]) && !('class_id' in saves[2]))
+})

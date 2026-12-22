@@ -23,7 +23,7 @@ class TimetableEntry(TimestampMixin, Base):
     class_label: Mapped[str] = mapped_column(String(64), server_default="")
     source_stage: Mapped[str] = mapped_column(String(16), server_default="")
     class_id: Mapped[int | None] = mapped_column(ForeignKey("classes.id", ondelete="CASCADE"), index=True)
-    teacher_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    teacher_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     subject: Mapped[str] = mapped_column(String(32))
     weekday: Mapped[int] = mapped_column(Integer)
     period: Mapped[int] = mapped_column(Integer)

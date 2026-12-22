@@ -10,7 +10,7 @@
       <view v-if="tab==='users'" class="tab-panel">
         <view class="filters">
           <view class="role-filter">
-          <picker :range="roleOptions" range-key="label" @change="onRoleChange">
+          <picker :range="roleOptions" :value="roleIndex" range-key="label" @change="onRoleChange">
             <view class="filter-btn">
               <text class="filter-text">{{ currentRoleLabel }}</text>
               <text class="filter-arrow">›</text>
@@ -18,8 +18,9 @@
           </picker>
           </view>
           <view class="search-field">
-            <input v-model="keyword" placeholder="搜索姓名" confirm-type="search" class="search-input" @confirm="loadUsers" />
+            <input v-model="keyword" placeholder="姓名或账号" confirm-type="search" class="search-input" @confirm="searchUsers" />
           </view>
+          <button class="btn-primary-sm" @click="searchUsers">搜索</button>
         </view>
         <view v-if="supervisorStage" class="supervisor-form">
           <text class="user-meta">从在用任课老师中选择，保留原任课职责，每位老师可担任一个学段主管。</text>
@@ -46,7 +47,13 @@
               <text v-else class="edit-link" @click="editUser(u)">编辑</text>
             </view>
           </view>
-          <view v-else class="empty-text">暂无用户</view>
+          <view v-else-if="userListError" class="empty-text" @click="loadUsers">用户列表加载失败，点击重试</view>
+          <view v-else class="empty-text">{{ appliedKeyword ? '未找到匹配的用户' : '该角色暂无用户' }}</view>
+          <view v-if="!userListError && (userPage > 1 || hasNextPage)" class="user-pages">
+            <button size="mini" :disabled="userPage === 1" @click="changeUserPage(-1)">上一页</button>
+            <text>第 {{ userPage }} 页</text>
+            <button size="mini" :disabled="!hasNextPage" @click="changeUserPage(1)">下一页</button>
+          </view>
           <button v-if="!supervisorStage" class="btn-outline" @click="showCreateUser = true">+ 新建用户</button>
         </template>
       </view>
@@ -165,7 +172,7 @@
 
 <script setup>
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { useAuthStore } from '../../stores/auth'
 import { listUsers, createUser, updateUser, listInviteCodes, createInviteCode, disableInviteCode } from '../../api/studentCases'
@@ -189,9 +196,15 @@ const roleOptions = [
   { value: 'student', label: '家长（学号登录）' },
   { value: 'parent', label: '历史家长账号' },
 ]
+const roleIndex = computed(() => roleOptions.findIndex(r => r.value === selectedRole.value))
 const currentRoleLabel = computed(() => roleOptions.find(r => r.value === selectedRole.value)?.label || '')
 function roleLabel(v) { return roleOptions.find(r => r.value === v)?.label || v }
-function onRoleChange(e) { selectedRole.value = roleOptions[e.detail.value].value; loadUsers(); if (supervisorStage.value) loadCandidates() }
+function onRoleChange(e) {
+  selectedRole.value = roleOptions[e.detail.value].value
+  keyword.value = ''
+  searchUsers()
+  if (supervisorStage.value) loadCandidates()
+}
 const supervisorStage = computed(() => ({ junior_supervisor: '初中', senior_supervisor: '高中' }[selectedRole.value] || ''))
 const candidateKeyword = ref(''), candidates = ref([]), candidateIndex = ref(-1)
 const loadingCandidates = ref(false), savingSupervisor = ref(false)
@@ -236,15 +249,51 @@ const editForm = reactive({ name: '', password: '', status: 'active' })
 const statusOptions = [{ value: 'active', label: '正常' }, { value: 'disabled', label: '禁用' }]
 const editStatusLabel = computed(() => statusOptions.find(s => s.value === editForm.status)?.label || '')
 
+const pageSize = 50
+const userPage = ref(1)
+const hasNextPage = ref(false)
+const userListError = ref(false)
+const appliedKeyword = ref('')
+function searchUsers() {
+  appliedKeyword.value = keyword.value.trim()
+  userPage.value = 1
+  return loadUsers()
+}
+watch(keyword, value => {
+  if (!value.trim() && appliedKeyword.value) searchUsers()
+})
+function changeUserPage(delta) {
+  userPage.value += delta
+  return loadUsers()
+}
+
 let userListRequest = 0
 async function loadUsers() {
   const request = ++userListRequest
   loadingUsers.value = true
+  userListError.value = false
+  const offset = (userPage.value - 1) * pageSize
+  const term = appliedKeyword.value
   try {
-    const rows = supervisorStage.value ? (await listSupervisors(supervisorStage.value)).filter(t => `${t.name} ${t.username}`.includes(keyword.value.trim())) : await listUsers({ role: selectedRole.value, keyword: keyword.value || undefined })
-    if (request === userListRequest) users.value = rows
+    let rows
+    if (supervisorStage.value) {
+      const supervisors = await listSupervisors(supervisorStage.value)
+      rows = supervisors.filter(t => t.name.includes(term) || t.username.includes(term))
+        .slice(offset, offset + pageSize + 1)
+    } else {
+      const params = { role: selectedRole.value, offset, limit: pageSize + 1 }
+      if (term) params.keyword = term
+      rows = await listUsers(params)
+    }
+    if (request === userListRequest) {
+      users.value = rows.slice(0, pageSize)
+      hasNextPage.value = rows.length > pageSize
+    }
   } catch (e) {
-    if (request === userListRequest) { users.value = []; uni.showToast({ title: e.message || '用户加载失败', icon: 'none' }) }
+    if (request === userListRequest) {
+      users.value = []
+      userListError.value = true
+    }
   } finally { if (request === userListRequest) loadingUsers.value = false }
 }
 
@@ -333,7 +382,7 @@ onShow(() => {
   if (auth.role !== 'admin') { uni.reLaunch({ url: '/pages/index/index' }); return }
   const pages = getCurrentPages()
   const cur = pages[pages.length - 1]
-  if (cur.options?.tab === 'invite') tab.value = 'invite'
+  if (cur?.options?.tab === 'invite') tab.value = 'invite'
   loadUsers()
   loadInvite()
 })
@@ -355,6 +404,7 @@ onShow(() => {
 .tab.active { color: var(--mp-primary); border-bottom-color: var(--mp-primary); font-weight: 600; }
 .tab-panel { padding: 24rpx; display: flex; flex-direction: column; gap: 24rpx; }
 
+.user-pages { display: flex; align-items: center; justify-content: space-between; font-size: 24rpx; }
 .filters { display: flex; align-items: center; gap: 16rpx; min-width: 0; }
 /* 隔离全局 picker 的等分规则，固定角色宽度并让搜索框填满剩余空间。 */
 .role-filter { flex: 0 0 220rpx; min-width: 0; }

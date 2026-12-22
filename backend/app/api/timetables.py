@@ -65,7 +65,7 @@ def schedule_options(db: Session = Depends(get_db), user: User = Depends(_schedu
     if stage:
         scheduled = _stage_filter(scheduled, stage)
     pairs = scheduled.distinct().all()
-    teacher_ids = set().union(*assigned.values()) | {tid for tid, _ in pairs}
+    teacher_ids = set().union(*assigned.values()) | {tid for tid, _ in pairs if tid is not None}
     teachers = db.query(User).filter(
         User.id.in_(teacher_ids), User.role.in_(_teacher_roles), User.status == "active"
     ).order_by(User.name, User.id).all()
@@ -78,7 +78,7 @@ def schedule_options(db: Session = Depends(get_db), user: User = Depends(_schedu
 
 def _out(db: Session, rows: list[TimetableEntry]) -> list[dict]:
     class_names = {item.id: item.name for item in db.query(Class).filter(Class.id.in_({r.class_id for r in rows})).all()} if rows else {}
-    teacher_names = {item.id: item.name for item in db.query(User).filter(User.id.in_({r.teacher_id for r in rows})).all()} if rows else {}
+    teacher_names = {item.id: item.name for item in db.query(User).filter(User.id.in_({r.teacher_id for r in rows if r.teacher_id is not None})).all()} if rows else {}
     period_times = {pt.period: pt for pt in db.query(PeriodTime).all()} if rows else {}
     rows = sorted(rows, key=lambda r: (
         r.weekday, period_times[r.period].start_time if r.period in period_times else "99:99", r.period, r.id
@@ -93,8 +93,11 @@ def _out(db: Session, rows: list[TimetableEntry]) -> list[dict]:
     ]
 
 
-def _validate_assignment(db: Session, user: User, class_id: int, teacher_id: int) -> None:
+def _validate_assignment(db: Session, user: User, class_id: int, teacher_id: int | None) -> None:
+    # 自习等安排可不指定教师，仍必须校验班级所属学段。
     cls = _check_class(db, user, class_id)
+    if teacher_id is None:
+        return
     teacher = db.get(User, teacher_id)
     if teacher is None or teacher.role not in _teacher_roles or teacher.status != "active":
         raise HTTPException(status_code=422, detail="请选择班主任或任课老师")
@@ -166,11 +169,12 @@ def update_timetable_entry(entry_id: int, body: TimetableEntryUpdate, db: Sessio
     # 调班时原班和目标班都必须在权限内。
     _check_existing(db, user, entry)
     changes = body.model_dump(exclude_unset=True)
-    if None in changes.values():
+    # 省略教师字段保留原安排，显式 null 则解除授课关联。
+    if any(value is None and key != "teacher_id" for key, value in changes.items()):
         raise HTTPException(status_code=422, detail="课程字段不能为 null")
     class_id, teacher_id = changes.get("class_id", entry.class_id), changes.get("teacher_id", entry.teacher_id)
     if class_id is None:
-        if teacher_id != entry.teacher_id:
+        if teacher_id is not None and teacher_id != entry.teacher_id:
             raise HTTPException(status_code=422, detail="请先选择正式班级")
     elif not entry.source_key or (class_id, teacher_id) != (entry.class_id, entry.teacher_id):
         _validate_assignment(db, user, class_id, teacher_id)

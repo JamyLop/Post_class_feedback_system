@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     oss_endpoint: str = "oss-cn-beijing.aliyuncs.com"
     oss_bucket: str = "xueshengyian"
 
+    workbench_issuer: str = ""
+    workbench_redirect: str = ""
+    workbench_bindings: str = ""
+
     wx_appid: str = ""
     wx_secret: str = ""
     wx_mock: bool = False

@@ -47,11 +47,11 @@
               </th>
               <td v-for="day in weekdays" :key="day.value" :class="['course-cell', { 'has-course': coursesAt(day.value, period).length }]">
                 <div v-for="row in coursesAt(day.value, period)" :key="row.id" class="lesson">
-                  <div class="course-subject">{{ row.subject }} · {{ row.teacher_name }}</div>
+                  <div class="course-subject">{{ row.subject }}<span v-if="row.teacher_name"> · {{ row.teacher_name }}</span></div>
                   <div class="course-meta">{{ row.class_name }}{{ row.classroom ? ' · ' + row.classroom : '' }}</div>
                   <div class="course-actions">
-                    <el-button v-if="principal" link type="primary" size="small" @click="observations.open(row)">去听课</el-button>
-                    <el-button v-if="row.class_id && period <= 12 && classes.find(c => c.id === row.class_id)?.teacher_ids.includes(row.teacher_id)" link size="small" @click="openEdit(row)">编辑</el-button>
+                    <el-button v-if="principal && row.teacher_id" link type="primary" size="small" @click="observations.open(row)">去听课</el-button>
+                    <el-button v-if="!row.teacher_id || (row.class_id && period <= 12 && classes.find(c => c.id === row.class_id)?.teacher_ids.includes(row.teacher_id))" link size="small" @click="openEdit(row)">编辑</el-button>
                     <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
                   </div>
                 </div>
@@ -66,10 +66,10 @@
     <ObservationDrawer v-if="canReadEvaluations" ref="observations" :principal="principal" />
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑课程' : '新增课程'" width="min(500px, 94vw)" destroy-on-close>
       <el-form :model="form" label-position="top">
-        <el-form-item label="班级" required><el-select v-model="form.class_id" @change="checkTeacher" filterable placeholder="选择班级" style="width:100%"><el-option v-for="item in classes" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
-        <el-form-item label="授课老师" required><el-select v-model="form.teacher_id" filterable placeholder="选择授课老师" style="width:100%" :disabled="!form.class_id"><el-option v-for="item in assignedTeachers" :key="item.id" :label="teacherLabel(item)" :value="item.id" /></el-select></el-form-item>
+        <el-form-item label="班级" required><span v-if="importedLabel">{{ importedLabel }}</span><el-select v-else v-model="form.class_id" @change="checkTeacher" filterable placeholder="选择班级" style="width:100%"><el-option v-for="item in classes" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
+        <el-form-item label="授课老师（选填）"><el-select v-model="form.teacher_id" clearable filterable placeholder="可留空，如自习课" style="width:100%" :disabled="!form.class_id"><el-option v-for="item in assignedTeachers" :key="item.id" :label="teacherLabel(item)" :value="item.id" /></el-select></el-form-item>
         <div class="form-grid"><el-form-item label="课程名称" required><el-input v-model="form.subject" placeholder="如：数学" /></el-form-item><el-form-item label="上课地点"><el-input v-model="form.classroom" placeholder="如：201教室" /></el-form-item></div>
-        <div class="form-grid"><el-form-item label="星期" required><el-select v-model="form.weekday"><el-option v-for="day in weekdays" :key="day.value" :label="day.label" :value="day.value" /></el-select></el-form-item><el-form-item label="节次" required><el-input-number v-model="form.period" :min="1" :max="12" style="width:100%" /><div class="period-time-hint" v-if="getPeriodTime(form.period)">{{ getPeriodTime(form.period) }}</div></el-form-item></div>
+        <div class="form-grid"><el-form-item label="星期" required><el-select v-model="form.weekday"><el-option v-for="day in weekdays" :key="day.value" :label="day.label" :value="day.value" /></el-select></el-form-item><el-form-item label="节次" required><el-input-number v-if="form.period <= 12" v-model="form.period" :min="1" :max="12" style="width:100%" /><div class="period-time-hint" v-if="getPeriodTime(form.period)">{{ getPeriodTime(form.period) }}</div></el-form-item></div>
       </el-form>
       <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存</el-button></template>
     </el-dialog>
@@ -106,6 +106,7 @@ const classFilter = computed({
   },
 })
 const periodTitle = period => period <= 12 ? '第 ' + period + ' 节' : '其他时段'
+const importedLabel = ref('')
 const form = reactive({ class_id: null, teacher_id: null, subject: '', weekday: 1, period: 1, classroom: '' })
 const periodForm = reactive({ start_time: '', end_time: '' })
 const weekdays = [{ value: 1, label: '星期一', short: '周一' }, { value: 2, label: '星期二', short: '周二' }, { value: 3, label: '星期三', short: '周三' }, { value: 4, label: '星期四', short: '周四' }, { value: 5, label: '星期五', short: '周五' }, { value: 6, label: '星期六', short: '周六' }, { value: 7, label: '星期日', short: '周日' }]
@@ -169,11 +170,12 @@ async function loadOptions() {
 }
 function openCell(weekday, period) {
   editingId.value = null
+  importedLabel.value = ''
   Object.assign(form, { class_id: filters.class_id || null, teacher_id: filters.teacher_id || null, subject: '', weekday, period, classroom: '' })
   if (form.class_id) checkTeacher()
   dialogVisible.value = true
 }
-function openEdit(row) { editingId.value = row.id; Object.assign(form, { class_id: row.class_id, teacher_id: row.teacher_id, subject: row.subject, weekday: row.weekday, period: row.period, classroom: row.classroom || '' }); dialogVisible.value = true }
+function openEdit(row) { importedLabel.value = row.class_id ? '' : row.class_name; editingId.value = row.id; Object.assign(form, { class_id: row.class_id, teacher_id: row.teacher_id, subject: row.subject, weekday: row.weekday, period: row.period, classroom: row.classroom || '' }); dialogVisible.value = true }
 function startPeriodEdit(period) { const current = periodTimesMap.value[period]; if (!current) return ElMessage.warning('请先配置该节次时间'); editingPeriod.value = period; Object.assign(periodForm, { start_time: current.start_time, end_time: current.end_time }) }
 function cancelPeriodEdit() { editingPeriod.value = null }
 async function savePeriod(period) {
@@ -183,9 +185,13 @@ async function savePeriod(period) {
   finally { periodSaving.value = false }
 }
 async function save() {
-  if (!form.class_id || !form.teacher_id || !form.subject.trim()) return ElMessage.warning('请完整填写班级、授课教师和课程名称')
+  if ((!form.class_id && !importedLabel.value) || !form.subject.trim()) return ElMessage.warning('请填写班级和课程名称')
+  const payload = { ...form, teacher_id: form.teacher_id ?? null, subject: form.subject.trim() }
+  // 仅有班名的导入记录和特殊时段沿用原值，不把它们改成普通班级或常规节次。
+  if (importedLabel.value) delete payload.class_id
+  if (payload.period > 12) delete payload.period
   saving.value = true
-  try { if (editingId.value) await updateTimetableEntry(editingId.value, form); else await createTimetableEntry(form); ElMessage.success('课程已保存'); dialogVisible.value = false; await load() }
+  try { if (editingId.value) await updateTimetableEntry(editingId.value, payload); else await createTimetableEntry(payload); ElMessage.success('课程已保存'); dialogVisible.value = false; await load() }
   finally { saving.value = false }
 }
 async function remove(row) { try { await ElMessageBox.confirm(`确认删除「${row.class_name} ${weekdayLabel(row.weekday)}第${row.period}节 ${row.subject}」？`, '删除课程', { type: 'warning' }); await deleteTimetableEntry(row.id); ElMessage.success('课程已删除'); await load() } catch {} }

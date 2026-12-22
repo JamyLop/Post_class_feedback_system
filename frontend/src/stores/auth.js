@@ -13,6 +13,9 @@ export const useAuthStore = defineStore('auth', {
   actions: {
     async login(username, password, captcha_id = '', captcha_code = '') {
       const data = await loginApi(username, password, captcha_id, captcha_code)
+      return this.acceptLogin(data)
+    },
+    acceptLogin(data) {
       this.token = data.access_token
       this.user = data.user
       localStorage.setItem('token', data.access_token)

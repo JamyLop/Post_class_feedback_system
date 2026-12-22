@@ -2,8 +2,9 @@
   <view class="page">
     <WorkspaceLink />
     <view class="search">
-      <input v-model="keyword" maxlength="64" placeholder="家长或学生姓名" confirm-type="search" @confirm="search" />
-      <button size="mini" @click="search">查询</button>
+      <input v-model="keyword" class="search-input" maxlength="64" placeholder="家长或学生姓名"
+        confirm-type="search" @confirm="search" />
+      <button class="search-button" @click="search">查询</button>
     </view>
     <view class="filters">
       <button v-for="opt in options" :key="opt.label" size="mini" :class="{ selected: opt.value === event }"
@@ -121,7 +122,9 @@ onShow(() => {
 .search, .filters, .pager { display: flex; align-items: center; gap: 12rpx; }
 .dates { display: flex; flex-wrap: wrap; align-items: center; gap: 12rpx; font-size: 25rpx; }
 .date-field { padding: 14rpx 20rpx; background: var(--mp-surface); border: 1rpx solid var(--mp-line); border-radius: 8rpx; }
-.search input { flex: 1; min-width: 0; padding: 16rpx; background: var(--mp-surface); border: 1rpx solid var(--mp-line); border-radius: 8rpx; }
+.search-input, .search-button { box-sizing: border-box; height: 88rpx; min-height: 44px; border-radius: 10rpx; font-size: 28rpx; }
+.search-input { flex: 1; min-width: 0; padding: 0 20rpx; color: var(--mp-ink); background: var(--mp-surface); border: 1rpx solid var(--mp-line); }
+.search-button { flex: none; display: flex; align-items: center; justify-content: center; padding: 0 28rpx; font-weight: 600; color: white; background: var(--mp-primary); }
 button { margin: 0; }
 .selected { background: var(--mp-primary); color: white; }
 .list { background: var(--mp-surface); border-radius: 12rpx; }

@@ -41,7 +41,7 @@ const roleLabel = computed(() => auth.user?.supervisor_stage ? `${auth.user.supe
 const primaryEntry = computed(() => entriesForRole(auth.role)[0])
 const groups = computed(() => {
   const result = groupsForRole(auth.role).map(group => ({ ...group, entries: group.entries.filter(entry => entry.route !== primaryEntry.value?.route) })).filter(group => group.entries.length)
-  if (auth.role === 'subject_teacher' && auth.user?.supervisor_stage) result.unshift({ title: '学段管理', entries: [{ title: `${auth.user.supervisor_stage}主管工作台`, desc: '查看本学段评定填写状态与月考成绩', route: '/subTeacher/supervision/index' }] })
+  if (auth.role === 'subject_teacher' && auth.user?.supervisor_stage) result.unshift({ title: '学段管理', entries: [{ title: `${auth.user.supervisor_stage}主管工作台`, desc: '查看评定填写状态、月考成绩与学段排课', route: '/subTeacher/supervision/index' }] })
   return result
 })
 onShow(async () => {

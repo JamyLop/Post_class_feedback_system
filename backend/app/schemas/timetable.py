@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class TimetableEntryCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     class_id: int
-    teacher_id: int
+    teacher_id: int | None = None
     subject: str = Field(min_length=1, max_length=32)
     weekday: int = Field(ge=1, le=7)
     period: int = Field(ge=1, le=12)
@@ -29,7 +29,7 @@ class TimetableEntryOut(BaseModel):
     id: int
     class_id: int | None
     class_name: str = ""
-    teacher_id: int
+    teacher_id: int | None
     teacher_name: str = ""
     subject: str
     weekday: int
