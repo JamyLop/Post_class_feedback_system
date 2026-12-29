@@ -20,7 +20,7 @@ def test_channel_consultant(client, auth, db, seed_users):
     r1 = client.post(
         f"/api/classes/{class_id}/students/create",
         headers=auth("teacher1"),
-        json={"name": "新生A", "channel": "转介绍", "enrollment_month": 7, "seat_number": 1},
+        json={"name": "新生A", "residence_type": "boarding", "dorm_number": "201", "channel": "转介绍", "enrollment_month": 7, "seat_number": 1},
     )
     assert r1.status_code == 200, r1.text
     assert r1.json()["channel"] == "转介绍"
@@ -28,7 +28,7 @@ def test_channel_consultant(client, auth, db, seed_users):
     r2 = client.post(
         f"/api/classes/{class_id}/students/create",
         headers=auth("teacher1"),
-        json={"name": "新生B", "channel": "线上咨询",
+        json={"name": "新生B", "residence_type": "boarding", "dorm_number": "201", "channel": "线上咨询",
               "consultant_id": seed_users["teacher2"],
               "enrollment_month": 7, "seat_number": 2},
     )
@@ -45,13 +45,13 @@ def test_channel_consultant(client, auth, db, seed_users):
     r3 = client.post(
         f"/api/classes/{class_id}/students/create",
         headers=auth("teacher1"),
-        json={"name": "新生C", "consultant_id": seed_users["student1"],
+        json={"name": "新生C", "residence_type": "day", "consultant_id": seed_users["student1"],
               "enrollment_month": 7, "seat_number": 3},
     )
     assert r3.status_code == 400, r3.text
     r4 = client.post(
         f"/api/classes/{class_id}/students/create",
         headers=auth("teacher1"),
-        json={"name": "新生D", "enrollment_month": 7, "seat_number": 3},
+        json={"name": "新生D", "residence_type": "day", "enrollment_month": 7, "seat_number": 3},
     )
     assert r4.status_code == 200, r4.text

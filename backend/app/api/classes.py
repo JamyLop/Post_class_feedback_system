@@ -11,6 +11,7 @@ from app.core.pagination import MAX_LIMIT
 from app.models.class_ import Class, ClassStudent, StudentConsultant
 from app.models.user import ROLE_ADMIN, ROLE_CONSULTANT, ROLE_DEYU_DIRECTOR, ROLE_STUDENT, ROLE_SUBJECT_TEACHER, ROLE_TEACHER, User
 from app.core.security import hash_password
+from app.services.enrollment import missing_enrollment_dorms
 
 from app.schemas.class_ import (
     ClassCreate,
@@ -254,8 +255,11 @@ def add_students(
     for student in students:
         if student.role == ROLE_STUDENT:
             assert_can_enroll(db, student.id, cls)
+    missing = missing_enrollment_dorms(db, students)
+    if missing.difference(body.residences):
+        raise HTTPException(status_code=422, detail="请为首次入班的学生选择走读或住校")
     added = []
-    for sid in body.student_ids:
+    for sid in dict.fromkeys(body.student_ids):
         stu = db.get(User, sid)
         if stu is None or stu.role != ROLE_STUDENT:
             continue
@@ -269,6 +273,10 @@ def add_students(
         )
         if exists:
             continue
+        if sid in missing:
+            residence = body.residences[sid]
+            stu.residence_type = residence.residence_type
+            stu.dorm_number = residence.dorm_number
         db.add(ClassStudent(class_id=class_id, student_id=sid))
         # 未分班新建的学生年级可能为空，入班时按班级年级兜底
         if not (stu.grade or "").strip() and (cls.grade or "").strip():
@@ -385,7 +393,8 @@ def create_and_add_student(
         source_school=(body.source_school or "").strip(),
         grade=(body.grade or cls.grade or "").strip(),
         channel=(body.channel or "").strip(),
-        dorm_number=(body.dorm_number or "").strip(),
+        residence_type=body.residence_type,
+        dorm_number=body.dorm_number,
     )
     db.add(stu)
     db.flush()

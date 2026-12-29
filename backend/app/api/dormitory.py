@@ -196,10 +196,12 @@ def move(body: Move, db: Database, user: Operator):
         require(not old or (room.id, body.bed) != (old.room_id, old.bed), "请选择新床位", 422)
         obj = Stay(student_id=student.id, room_id=room.id, bed=body.bed,
                    roster_class=old.roster_class if old else None)
+        student.residence_type = "boarding"
         student.dorm_number = f"{db.get(Building, room.building_id).name} {room.number}"
     else:
         require(old and not body.bed, "没有可退的床位", 422)
         obj = old
+        student.residence_type = None
         student.dorm_number = ""
         # 退宿后原假条不再对下一次入住生效。
         db.query(Record).filter(
@@ -490,7 +492,7 @@ def overview(
     active = {s.student_id: s for s, _, _ in stays if s.ended_at is None}
     # 班主任没有全楼房间目录，按已经过权限筛选的入住记录提供分组信息。
     room_info = {r.id: (b.name, r.number) for s, r, b in stays if s.ended_at is None}
-    names = db.query(User.id, User.name, User.username, User.dorm_number).filter(User.role == ROLE_STUDENT)
+    names = db.query(User.id, User.name, User.username, User.dorm_number, User.residence_type).filter(User.role == ROLE_STUDENT)
     if setup:
         names = names.filter(or_(User.status == USER_STATUS_ACTIVE, User.id.in_(active.keys())))
     else:
@@ -588,6 +590,7 @@ def overview(
                 ),
                 "number": u.username if setup else "",
                 "legacy": u.dorm_number if setup and not stay else "",
+                "residence_type": u.residence_type if setup else None,
                 "stay_id": stay.id if stay else None,
                 "room_id": stay.room_id if stay else None,
                 "building_name": room_info[stay.room_id][0] if stay else "",

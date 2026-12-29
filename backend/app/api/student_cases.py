@@ -214,6 +214,10 @@ def _detail(db: Session, case: StudentCase, user: User, *, include_history: bool
                 default_profile["student_name"] = student.name
         profile_out = default_profile
     profile_out["dorm_managed"] = db.query(DormStay.id).filter_by(student_id=case.student_id).first() is not None
+    if student and user.role in (ROLE_TEACHER, ROLE_ADMIN, ROLE_DEYU_DIRECTOR):
+        profile_out["residence_type"] = student.residence_type
+    if student and student.residence_type == "day":
+        profile_out["dorm_number"] = ""
     if profile_out["dorm_managed"] and student is not None:
         profile_out["dorm_number"] = student.dorm_number
         if user.role in (ROLE_SUBJECT_TEACHER, ROLE_CONSULTANT):
@@ -752,7 +756,9 @@ def upsert_student_profile(
     # 和调寝按相同顺序锁定学籍。旧客户端保存其他资料时不可覆盖正式分床信息。
     student = db.query(User).filter_by(id=case.student_id).with_for_update().one()
     managed = db.query(DormStay.id).filter_by(student_id=case.student_id).first() is not None
-    if managed:
+    if managed or student.residence_type == "day":
+        changes["dorm_number"] = student.dorm_number
+    elif student.residence_type == "boarding" and not changes["dorm_number"].strip():
         changes["dorm_number"] = student.dorm_number
     # 家长使用孩子学号登录；忽略旧客户端提交的联系方式，保留历史资料。
     for field in ("parent_name", "parent_phone", "parent_relationship"):
@@ -772,6 +778,7 @@ def upsert_student_profile(
     db.commit()
     db.refresh(profile)
     profile.dorm_managed = managed
+    profile.residence_type = student.residence_type if user.role in (ROLE_TEACHER, ROLE_ADMIN, ROLE_DEYU_DIRECTOR) else None
     return profile
 
 

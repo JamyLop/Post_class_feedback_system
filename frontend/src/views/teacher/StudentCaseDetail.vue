@@ -102,7 +102,8 @@
                   <div><dt>民族</dt><dd>{{ profileValue('ethnicity') }}</dd></div>
                   <div><dt>年级</dt><dd>{{ profileValue('grade') }}</dd></div>
                   <div class="profile-wide"><dt>生源地学校</dt><dd>{{ profileValue('source_school') }}</dd></div>
-                  <div><dt>宿舍号</dt><dd>{{ profileValue('dorm_number') }}</dd></div>
+                  <div v-if="detail.student_profile?.residence_type === 'day'"><dt>住宿方式</dt><dd>走读</dd></div>
+                  <div v-else><dt>宿舍号</dt><dd>{{ profileValue('dorm_number') }}</dd></div>
                 </dl>
                 <DormReference v-if="['admin','deyu_director','teacher'].includes(auth.role)" :student="detail.student_id" />
                 <div class="merged-parent-divider is-entrance"><span>入学成绩</span><small>总分与各科均为选填，留空表示未录入</small></div>
@@ -163,7 +164,8 @@
                     </el-select>
                   </el-form-item>
                   <el-form-item label="生源地学校" class="profile-form-wide"><el-input v-model="profileForm.source_school" maxlength="128" placeholder="填写学生原就读学校" /></el-form-item>
-                  <el-form-item label="宿舍号"><el-input :disabled="detail.student_profile?.dorm_managed" v-model="profileForm.dorm_number" maxlength="32" placeholder="例如：3号楼205" /></el-form-item>
+                  <el-form-item v-if="detail.student_profile?.residence_type === 'day'" label="住宿方式">走读</el-form-item>
+                  <el-form-item v-else label="宿舍号"><el-input :disabled="detail.student_profile?.dorm_managed" v-model="profileForm.dorm_number" maxlength="32" placeholder="例如：3号楼205" /></el-form-item>
                 </div>
                 <div class="merged-parent-divider is-form is-entrance"><span>入学成绩</span><small>总分与各科均为选填，留空表示未录入</small></div>
                 <div class="profile-form-grid entrance-form-grid">

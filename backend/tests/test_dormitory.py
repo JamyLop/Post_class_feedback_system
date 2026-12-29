@@ -121,9 +121,11 @@ def test_scope_and_move(campus, db, client, auth):
     db.expire_all()
     assert db.query(CaseStudentProfile).one().dorm_number == "2号楼 101"
     assert db.get(User, ids["student1"]).dorm_number == "2号楼 101"
+    assert db.get(User, ids["student1"]).residence_type == "boarding"
     call("admin", "moves", student_id=ids["student1"], stay_id=new)
     db.expire_all()
     assert not db.query(CaseStudentProfile).one().dorm_number
+    assert db.get(User, ids["student1"]).residence_type is None
     assert not call("parent1")["students"]
 
 

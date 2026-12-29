@@ -143,9 +143,7 @@
         <el-form-item label="生源地学校">
           <el-input v-model="studentForm.source_school" placeholder="填写学生原就读学校" maxlength="128" />
         </el-form-item>
-        <el-form-item label="宿舍号">
-          <el-input v-model="studentForm.dorm_number" placeholder="例如：3号楼205" maxlength="32" />
-        </el-form-item>
+        <EnrollmentResidence v-model="studentForm.residence" />
         <el-form-item label="了解渠道">
           <el-input v-model="studentForm.channel" placeholder="选填，例如：转介绍 / 线上咨询" maxlength="64" clearable />
         </el-form-item>
@@ -218,6 +216,8 @@
 </template>
 
 <script setup>
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../utils/enrollmentResidence.js'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
@@ -315,7 +315,7 @@ const studentVisible = ref(false)
 const studentCreating = ref(false)
 const studentForm = reactive({
   name: '', gender: '', ethnicity: '', grade: '',
-  source_school: '', dorm_number: '', channel: '',
+  source_school: '', residence: null, channel: '',
 })
 
 // 新建档案表单（只选学生，班级自动带出）
@@ -363,13 +363,15 @@ async function load() {
 async function openCreateStudent() {
   Object.assign(studentForm, {
     name: '', gender: '', ethnicity: '', grade: '',
-    source_school: '', dorm_number: '', channel: '',
+    source_school: '', residence: null, channel: '',
   })
   studentVisible.value = true
 }
 
 async function submitStudent() {
   if (!studentForm.name.trim()) return ElMessage.warning('请填写学生姓名')
+  const error = residenceError(studentForm.residence)
+  if (error) return ElMessage.warning(error)
   studentCreating.value = true
   try {
     await createQuickStudent({
@@ -378,7 +380,7 @@ async function submitStudent() {
       ethnicity: studentForm.ethnicity?.trim() || '',
       grade: studentForm.grade?.trim() || '',
       source_school: studentForm.source_school?.trim() || '',
-      dorm_number: studentForm.dorm_number?.trim() || '',
+      ...residencePayload(studentForm.residence),
       channel: studentForm.channel?.trim() || '',
     })
     ElMessage.success('新建学生成功，账号已自动生成；班主任可在班级名册“选择已有学生”将其加入班级')

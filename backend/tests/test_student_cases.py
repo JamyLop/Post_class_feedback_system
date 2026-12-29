@@ -200,6 +200,35 @@ def test_case_detail_returns_class_education_stage(client, auth, db, seed_users)
     assert response.json()["education_stage"] == "初中"
 
 
+def test_day_student_profile_and_later_boarding(client, auth, db, seed_users):
+    sid = seed_users["student1"]
+    db.get(User, sid).residence_type = "day"
+    db.commit()
+    class_id = _setup_high3(db, seed_users)
+    _, case_id = _create_cycle_and_case(client, auth, class_id, seed_users)
+    url = f"/api/student-cases/{case_id}"
+    teacher = auth("teacher1")
+    admin = auth("admin")
+    for response in (
+        client.get(url, headers=teacher),
+        client.put(url + "/student-profile", headers=teacher, json={"dorm_number": "旧表单残留"}),
+    ):
+        assert response.status_code == 200, response.text
+        profile = response.json().get("student_profile", response.json())
+        assert (profile["residence_type"], profile["dorm_number"]) == ("day", "")
+
+    building = client.post("/api/dormitory/buildings", headers=admin, json={"name": "三号楼"}).json()
+    room = client.post("/api/dormitory/rooms", headers=admin, json={
+        "building_id": building["id"], "number": "305", "capacity": 4,
+    }).json()
+    moved = client.post("/api/dormitory/moves", headers=admin, json={
+        "student_id": sid, "room_id": room["id"], "bed": 1,
+    })
+    assert moved.status_code == 200, moved.text
+    profile = client.get(url, headers=teacher).json()["student_profile"]
+    assert (profile["residence_type"], profile["dorm_number"]) == ("boarding", "三号楼 305")
+
+
 def test_head_teacher_can_complete_student_profile_during_execution(
     client, auth, db, seed_users
 ):

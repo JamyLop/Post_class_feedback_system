@@ -110,6 +110,7 @@ class CaseStudentProfileUpsert(BaseModel):
 
 class CaseStudentProfileOut(CaseStudentProfileUpsert):
     dorm_managed: bool = False
+    residence_type: Literal["day", "boarding"] | None = None
     model_config = ConfigDict(from_attributes=True)
     id: int | None = None
     student_case_id: int

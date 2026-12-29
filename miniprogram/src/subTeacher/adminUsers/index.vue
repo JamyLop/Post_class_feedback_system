@@ -132,6 +132,7 @@
               <view class="picker">{{ createRoleLabel }}</view>
             </picker>
           </view>
+          <EnrollmentResidence v-if="newUser.role === 'student'" v-model="newUser.residence" />
         </view>
         <view class="modal-btns">
           <button class="btn-outline" @click="showCreateUser=false">取消</button>
@@ -172,6 +173,8 @@
 </template>
 
 <script setup>
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../../../frontend/src/utils/enrollmentResidence.js'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
@@ -242,7 +245,7 @@ async function removeSupervisor(teacher) {
 
 const showCreateUser = ref(false)
 const creatingUser = ref(false)
-const newUser = reactive({ username: '', password: '', name: '', role: 'student' })
+const newUser = reactive({ username: '', password: '', name: '', role: 'student', residence: null })
 const createRoleOptions = roleOptions.filter(r => !['admin', 'parent', 'junior_supervisor', 'senior_supervisor'].includes(r.value))
 const createRoleLabel = computed(() => createRoleOptions.find(r => r.value === newUser.role)?.label || '')
 
@@ -306,9 +309,14 @@ async function doCreateUser() {
   if (newUser.role !== 'student' && !/^1[3-9]\d{9}$/.test((newUser.username || '').trim())) {
     return uni.showToast({ title: '除学生外，用户名必须为11位手机号', icon: 'none' })
   }
+  const error = newUser.role === 'student' && residenceError(newUser.residence)
+  if (error) return uni.showToast({ title: error, icon: 'none' })
   creatingUser.value = true
   try {
-    await createUser(newUser)
+    const { residence, ...payload } = newUser
+    if (payload.role === 'student') Object.assign(payload, residencePayload(residence))
+    await createUser(payload)
+    Object.assign(newUser, { username: '', password: '', name: '', residence: null })
     showCreateUser.value = false
     uni.showToast({ title: '创建成功', icon: 'success' })
     loadUsers()

@@ -27,14 +27,14 @@
     <view v-if="loading" class="loading-bar">
       <text class="loading-text">加载中...</text>
     </view>
-    <EmptyState v-else-if="!candidates.length" title="暂无匹配学生" desc="输入关键词搜索学生" />
+    <EmptyState v-else-if="!visibleCandidates.length" title="暂无匹配学生" desc="输入关键词搜索学生" />
     <view v-else class="candidate-list">
       <view
-        v-for="stu in candidates"
+        v-for="stu in visibleCandidates"
         :key="stu.id"
         class="candidate-card"
         :class="{ selected: selectedIds.has(stu.id) }"
-        @click="toggle(stu.id)"
+        @click="toggle(stu)"
       >
         <view class="check" :class="{ on: selectedIds.has(stu.id) }">
           <text v-if="selectedIds.has(stu.id)" class="check-mark">✓</text>
@@ -42,6 +42,9 @@
         <view class="candidate-info">
           <text class="candidate-name">{{ stu.name }}</text>
           <text class="candidate-meta">{{ stu.username }}{{ (stu.username || '').startsWith('ZX') ? ' · 临时账号，入班重编' : '' }}</text>
+          <view v-if="selectedIds.has(stu.id) && stu.needs_enrollment_dorm" @click.stop>
+            <EnrollmentResidence v-model="choices[stu.id]" />
+          </view>
         </view>
       </view>
     </view>
@@ -55,6 +58,8 @@
 </template>
 
 <script setup>
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../../../frontend/src/utils/enrollmentResidence.js'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
 import { ref, computed, onMounted } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
@@ -67,7 +72,14 @@ const keyword = ref('')
 const loading = ref(false)
 const submitting = ref(false)
 const candidates = ref([])
-const selectedIds = ref(new Set())
+const selected = ref([])
+const selectedIds = computed(() => new Set(selected.value.map(s => s.id)))
+// 跨关键词选择时，仍能补齐已选学生的宿舍号。
+const visibleCandidates = computed(() => [
+  ...selected.value.filter(s => !candidates.value.some(c => c.id === s.id)),
+  ...candidates.value,
+])
+const choices = ref({})
 const enrollMonth = ref(7)
 const monthOptions = Array.from({ length: 12 }, (_, i) => `${i + 1}月`)
 const monthIndex = computed(() => (enrollMonth.value || 7) - 1)
@@ -99,11 +111,13 @@ async function loadCandidates() {
   }
 }
 
-function toggle(id) {
-  const next = new Set(selectedIds.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  selectedIds.value = next
+function toggle(stu) {
+  const id = stu.id
+  if (selectedIds.value.has(id)) {
+    selected.value = selected.value.filter(s => s.id !== id)
+  } else {
+    selected.value.push(stu)
+  }
 }
 
 async function handleSubmit() {
@@ -111,13 +125,21 @@ async function handleSubmit() {
     uni.showToast({ title: '请先选择学生', icon: 'none' })
     return
   }
+  const residences = {}
+  for (const stu of selected.value) {
+    if (!stu.needs_enrollment_dorm) continue
+    const choice = choices.value[stu.id]
+    const error = residenceError(choice)
+    if (error) return uni.showToast({ title: `${stu.name}，${error}`, icon: 'none' })
+    residences[stu.id] = residencePayload(choice)
+  }
   submitting.value = true
   try {
     const ids = [...selectedIds.value]
     const tmpIds = new Set(
-      candidates.value.filter((s) => `${s.username || ''}`.startsWith('ZX') && selectedIds.value.has(s.id)).map((s) => s.id),
+      selected.value.filter((s) => `${s.username || ''}`.startsWith('ZX')).map((s) => s.id),
     )
-    const added = await addStudentsToClass(classId.value, ids, enrollMonth.value ? { enrollment_month: enrollMonth.value } : {})
+    const added = await addStudentsToClass(classId.value, ids, { enrollment_month: enrollMonth.value, residences })
     const renamed = (added || []).filter((s) => tmpIds.has(s.id) && !`${s.username || ''}`.startsWith('ZX'))
     uni.showToast({ title: renamed.length ? `添加成功，${renamed.length}个临时账号已重编` : '添加成功', icon: 'success' })
     setTimeout(() => uni.navigateBack(), 1200)

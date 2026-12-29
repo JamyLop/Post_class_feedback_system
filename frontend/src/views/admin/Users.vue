@@ -112,6 +112,7 @@
         <el-form-item label="姓名">
           <el-input v-model="form.name" placeholder="姓名" />
         </el-form-item>
+        <EnrollmentResidence v-if="!editing && form.role === 'student'" v-model="form.residence" />
         <el-form-item v-if="form.role === 'student'" label="渠道">
           <el-input v-model="form.channel" placeholder="生源渠道（选填）" />
         </el-form-item>
@@ -128,6 +129,8 @@
 </template>
 
 <script setup>
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../utils/enrollmentResidence.js'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
@@ -168,7 +171,7 @@ const keyword = ref('')
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editing = ref(false)
-const form = reactive({ role: 'student', username: '', name: '', password: '', channel: '' })
+const form = reactive({ role: 'student', username: '', name: '', password: '', channel: '', residence: null })
 
 function roleLabel(r) {
   return { dorm_manager: '宿管老师', admin: '校长', teacher: '班主任', subject_teacher: '任课老师', deyu_director: '德育主任', consultant: '咨询老师', student: '家长（学号登录）', parent: '家长' }[r] || r
@@ -188,7 +191,7 @@ async function load() {
 function openCreate() {
   if (supervisorStage.value) { supervisorTeacherId.value = null; supervisorDialog.value = true; loadCandidates(); return }
   editing.value = false
-  Object.assign(form, { role: ['admin', 'parent'].includes(role.value) ? 'student' : role.value, username: '', name: '', password: '', channel: '' })
+  Object.assign(form, { role: ['admin', 'parent'].includes(role.value) ? 'student' : role.value, username: '', name: '', password: '', channel: '', residence: null })
   dialogVisible.value = true
 }
 
@@ -212,6 +215,8 @@ async function onSubmit() {
     ElMessage.warning('请设置密码')
     return
   }
+  const error = !editing.value && form.role === 'student' && residenceError(form.residence)
+  if (error) return ElMessage.warning(error)
   if (editing.value) {
     await updateUser(users.value.find((u) => u.username === form.username)?.id, {
       name: form.name,
@@ -224,7 +229,7 @@ async function onSubmit() {
       username: form.username,
       name: form.name,
       password: form.password,
-      ...(form.role === 'student' ? { channel: form.channel || '' } : {}),
+      ...(form.role === 'student' ? { channel: form.channel || '', ...residencePayload(form.residence) } : {}),
     })
   }
   ElMessage.success('保存成功')

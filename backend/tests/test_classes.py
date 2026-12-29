@@ -151,7 +151,7 @@ def test_rename_only_preserves_class_and_roster(client, auth, seed_users, manage
     class_id = original["id"]
     enrolled = client.post(
         f"/api/classes/{class_id}/students", headers=auth("deyu1"),
-        json={"student_ids": [seed_users["student1"]]},
+        json={"student_ids": [seed_users["student1"]], "residences": {seed_users["student1"]: {"residence_type": "day"}}},
     )
     assert enrolled.status_code == 200, enrolled.text
     renamed = client.put(
@@ -163,6 +163,75 @@ def test_rename_only_preserves_class_and_roster(client, auth, seed_users, manage
     assert visible.json()["name"] == "高三实验1班"
     roster = client.get(f"/api/classes/{class_id}/students", headers=auth("deyu1"))
     assert [student["id"] for student in roster.json()] == [seed_users["student1"]]
+
+
+def test_enrollment_requires_dorm_only_for_boarders(client, auth, db, seed_users):
+    from app.models.user import User
+
+    cls = client.post("/api/classes", headers=auth("deyu1"), json=_create_payload(seed_users["teacher1"])).json()
+    teacher = auth("teacher1")
+    admin = auth("admin")
+    base = f"/api/classes/{cls['id']}/students"
+    for url, headers, fields in [
+        (base + "/create", teacher, {"seat_number": 1}),
+        ("/api/users/quick-student", teacher, {}),
+        ("/api/users", admin, {"role": "student", "username": "new123", "password": "test123456"}),
+    ]:
+        body = {"name": "入学测试", **fields}
+        for invalid in [{}, {"residence_type": "other"}, {"dorm_number": "205"}]:
+            assert client.post(url, headers=headers, json={**body, **invalid}).status_code == 422
+        boarding = {**body, "residence_type": "boarding"}
+        for invalid in [{}, {"dorm_number": None}, {"dorm_number": " \t　"}, {"dorm_number": "1" * 33}]:
+            response = client.post(url, headers=headers, json={**boarding, **invalid})
+            assert response.status_code == 422, response.text
+        created = client.post(url, headers=headers, json={**boarding, "dorm_number": "  3号楼205  "})
+        assert created.status_code == 200, created.text
+        student = db.get(User, created.json()["id"])
+        assert (student.residence_type, student.dorm_number) == ("boarding", "3号楼205")
+        day = {**body, "residence_type": "day"}
+        if "seat_number" in day:
+            day["seat_number"] = 2
+        if "username" in day:
+            day["username"] = "day123"
+        if url.endswith("quick-student"):
+            day["dorm_number"] = "切换前的值"
+        created = client.post(url, headers=headers, json=day)
+        assert created.status_code == 200, created.text
+        student = db.get(User, created.json()["id"])
+        assert (student.residence_type, student.dorm_number) == ("day", "")
+        if url.endswith("quick-student"):
+            assert client.post(base, headers=teacher, json={"student_ids": [student.id]}).status_code == 200
+    staff = client.post("/api/users", headers=admin, json={
+        "role": "teacher", "username": "13900001111", "password": "test123456", "name": "班主任",
+    })
+    assert staff.status_code == 200, staff.text
+
+
+def test_first_enrollment_stops_incomplete_batch_and_preserves_existing_dorm(client, auth, db, seed_users):
+    from app.models.class_ import ClassStudent
+    from app.models.user import User
+
+    cls = client.post("/api/classes", headers=auth("deyu1"), json=_create_payload(seed_users["teacher1"])).json()
+    url = f"/api/classes/{cls['id']}/students"
+    headers = auth("teacher1")
+    a, b = seed_users["student1"], seed_users["student2"]
+    assert client.get("/api/users?keyword=student1", headers=headers).json()[0]["needs_enrollment_dorm"]
+    c = seed_users["student3"]
+    data = {"student_ids": [a, b, c], "residences": {a: {"residence_type": "boarding", "dorm_number": " 212 "}}}
+    assert client.post(url, headers=headers, json=data).status_code == 422
+    assert db.query(ClassStudent).count() == 0
+    assert db.get(User, a).dorm_number == ""
+    db.get(User, b).dorm_number = "303"
+    db.commit()
+    data["residences"][b] = {"residence_type": "day"}
+    data["residences"][c] = {"residence_type": "boarding"}
+    assert client.post(url, headers=headers, json=data).status_code == 422
+    data["residences"][c] = {"residence_type": "day"}
+    assert client.post(url, headers=headers, json=data).status_code == 200
+    db.expire_all()
+    assert [db.get(User, sid).dorm_number for sid in (a, b)] == ["212", "303"]
+    assert [db.get(User, sid).residence_type for sid in (a, b, c)] == ["boarding", None, "day"]
+    assert not client.get("/api/users?keyword=student1", headers=headers).json()[0]["needs_enrollment_dorm"]
 
 
 @pytest.mark.parametrize("username", ["teacher1", "teacher2", "student1", "parent1"])

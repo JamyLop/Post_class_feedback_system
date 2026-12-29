@@ -42,10 +42,7 @@
           <text class="field-label">生源地学校</text>
           <input v-model="form.source_school" placeholder="填写学生原就读学校" class="input" />
         </view>
-        <view class="field">
-          <text class="field-label">宿舍号</text>
-          <input v-model="form.dorm_number" placeholder="例如：3号楼205" class="input" />
-        </view>
+        <EnrollmentResidence v-model="form.residence" />
         <view class="field">
           <text class="field-label">了解渠道</text>
           <input v-model="form.channel" placeholder="选填，例如：转介绍 / 线上咨询" class="input" />
@@ -66,6 +63,8 @@
 </template>
 
 <script setup>
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../../../frontend/src/utils/enrollmentResidence.js'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
 import { reactive, ref } from 'vue'
 import { useAuthStore } from '../../stores/auth'
@@ -76,7 +75,7 @@ const submitting = ref(false)
 const genderOptions = ['男', '女']
 const form = reactive({
   name: '', gender: '', ethnicity: '', grade: '',
-  source_school: '', dorm_number: '', channel: '',
+  source_school: '', residence: null, channel: '',
 })
 
 function guardRole() {
@@ -93,6 +92,11 @@ async function handleSubmit() {
     uni.showToast({ title: '请填写学生姓名', icon: 'none' })
     return
   }
+  const error = residenceError(form.residence)
+  if (error) {
+    uni.showToast({ title: error, icon: 'none' })
+    return
+  }
   submitting.value = true
   try {
     await createQuickStudent({
@@ -101,7 +105,7 @@ async function handleSubmit() {
       ethnicity: form.ethnicity.trim(),
       grade: form.grade.trim(),
       source_school: form.source_school.trim(),
-      dorm_number: form.dorm_number.trim(),
+      ...residencePayload(form.residence),
       channel: form.channel.trim(),
     })
     uni.showToast({ title: '新建学生成功', icon: 'success' })

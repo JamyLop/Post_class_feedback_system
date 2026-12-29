@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.schemas.user import StudentResidence
 
 EducationStage = Literal["初中", "高中"]
 ClassType = Literal["短期班", "全年班", "集训班", "1V1"]
@@ -102,13 +103,14 @@ class ClassOut(BaseModel):
 
 class StudentAdd(BaseModel):
     student_ids: list[int] = Field(min_length=1)
+    residences: dict[int, StudentResidence] = Field(default_factory=dict)
     enrollment_month: int | None = Field(
         default=None, ge=1, le=12,
         description="入学月份；传入时临时账号（ZX开头）按班级学号规则重编，位号自动取空位",
     )
 
 
-class StudentCreateAndEnroll(BaseModel):
+class StudentCreateAndEnroll(StudentResidence):
     """班主任在班级内直接新建学生并入班，仅需录入档案信息，账号自动生成。"""
 
     name: str = Field(min_length=1, max_length=64, description="学生姓名")
@@ -117,7 +119,6 @@ class StudentCreateAndEnroll(BaseModel):
     grade: str = Field(default="", max_length=32, description="年级")
     source_school: str = Field(default="", max_length=128, description="生源地学校")
     channel: str = Field(default="", max_length=64, description="生源渠道")
-    dorm_number: str = Field(default="", max_length=32, description="宿舍号")
     consultant_id: int | None = Field(default=None, description="咨询老师ID（选填）")
     enrollment_month: int = Field(default=7, ge=1, le=12, description="入学月份")
     seat_number: int = Field(ge=1, le=99, description="班级位号")

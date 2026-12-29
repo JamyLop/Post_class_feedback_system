@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.pagination import MAX_LIMIT, pagination_params
 from app.core.security import hash_password
 from app.schemas.user import SupervisorAssignment
+from app.services.enrollment import missing_enrollment_dorms
 from app.services.supervision_scope import supervised_class_ids
 from app.models.user import (
     ROLE_ADMIN,
@@ -63,6 +64,8 @@ def create_user(
     if body.role not in ROLES:
         raise HTTPException(status_code=400, detail="无效角色")
     _require_teacher_student_scope(user, body.role)
+    if body.role == ROLE_STUDENT and not body.residence_type:
+        raise HTTPException(status_code=422, detail="请选择走读或住校")
     body.username = _require_phone_username_for_role(body.role, body.username)
     if db.query(User).filter(User.username == body.username).first():
         raise HTTPException(status_code=409, detail="用户名已存在")
@@ -71,6 +74,8 @@ def create_user(
         password_hash=hash_password(body.password),
         name=body.name,
         role=body.role,
+        residence_type=body.residence_type if body.role == ROLE_STUDENT else None,
+        dorm_number=body.dorm_number if body.role == ROLE_STUDENT else "",
         channel=(body.channel or "").strip(),
     )
     db.add(db_user)
@@ -112,7 +117,8 @@ def quick_create_student(
         source_school=(body.source_school or "").strip(),
         grade=(body.grade or "").strip(),
         channel=(body.channel or "").strip(),
-        dorm_number=(body.dorm_number or "").strip(),
+        residence_type=body.residence_type,
+        dorm_number=body.dorm_number,
     )
     db.add(stu)
     db.flush()
@@ -184,7 +190,12 @@ def list_users(
         q = q.filter(
             User.username.ilike(like) | User.name.ilike(like)
         )
-    return q.order_by(User.id.desc()).offset(offset).limit(limit).all()
+    rows = q.order_by(User.id.desc()).offset(offset).limit(limit).all()
+    missing = missing_enrollment_dorms(db, rows)
+    result = [UserOut.model_validate(row) for row in rows]
+    for item in result:
+        item.needs_enrollment_dorm = item.id in missing
+    return result
 
 
 # 候选名单仅提供识别学生所需字段；普通 /users 继续只返回自己的关联学生。

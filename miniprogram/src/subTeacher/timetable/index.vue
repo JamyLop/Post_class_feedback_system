@@ -36,7 +36,8 @@
     <EmptyState v-else-if="loadFailed" title="课表加载失败" desc="请点击刷新重试" />
     <view v-else class="list">
       <view class="result-info">
-        <text>共 {{ filteredRows.length }} 条课程安排</text>
+        <text class="result-count">共 {{ filteredRows.length }} 条课程安排</text>
+        <WeekPreview v-if="previewData" :week="previewData" />
         <text v-if="hasFilters" class="link" @click="resetFilters">重置筛选</text>
       </view>
       <EmptyState v-if="!filteredRows.length && hasFilters" title="所选条件下暂无课程" desc="可以切换班级或星期，也可以重置筛选" />
@@ -67,6 +68,7 @@ import { computed, reactive, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
 import EmptyState from '../../components/EmptyState.vue'
+import WeekPreview from './WeekPreview.vue'
 import { useAuthStore } from '../../stores/auth'
 import { createTimetableEntry, deleteTimetableEntry, timetableOptions, listTimetable, myTimetable, updateTimetableEntry } from '../api/classes'
 import { listPeriodTimes } from '../api/periodTimes'
@@ -118,10 +120,21 @@ const filterClasses = computed(() => {
 })
 const filterClassIndex = computed(() => Math.max(0, filterClasses.value.findIndex(item => item.key === filterClass.value)))
 const hasFilters = computed(() => filterClass.value !== null || filterDay.value !== 0)
-const filteredRows = computed(() => rows.value.filter(row =>
-  (filterClass.value === null || classKey(row) === filterClass.value) &&
-  (!filterDay.value || row.weekday === filterDay.value)
-))
+// 整周预览与列表共用当前权限内的班级数据，星期筛选和分页只影响列表。
+const classRows = computed(() => filterClass.value === null
+  ? rows.value
+  : rows.value.filter(row => classKey(row) === filterClass.value))
+const filteredRows = computed(() => filterDay.value
+  ? classRows.value.filter(row => row.weekday === filterDay.value)
+  : classRows.value)
+
+const previewData = computed(() => filterClassIndex.value ? {
+  className: filterClasses.value[filterClassIndex.value].name,
+  personal: !isScheduler.value,
+  entries: classRows.value,
+  periodTimes: periodTimes.value,
+} : null)
+
 // 在完整课表上先筛选，再限制单次渲染的卡片数，避免微信长列表超限。
 const pageSize = 30
 const page = ref(1)
@@ -234,6 +247,7 @@ onShow(async () => {
 .filter-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-right:8rpx; }
 .filters .selected { color:var(--mp-primary); border-color:var(--mp-primary); }
 .result-info { display:flex; align-items:center; justify-content:space-between; font-size:24rpx; color:var(--mp-muted); }
+.result-count { flex:1; }
 .result-info .link { padding:8rpx 0 8rpx 20rpx; }
 .result-info .btn-refresh[disabled] { color:var(--mp-muted); opacity:.55; }
 .tools { display:flex; flex-wrap:wrap; gap:16rpx; }

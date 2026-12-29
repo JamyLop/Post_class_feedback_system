@@ -104,7 +104,11 @@ export function workspace(api, notify) {
       if (this.tab === 'history') rows = d.history
       else if (this.tab === 'records') rows = d.records
       else if (this.tab === 'todo') rows = d.records.filter(r => r.actions.length)
-      else rows = d.students.filter(s => this.tab === 'directory' ? !s.stay_id : !!s.stay_id)
+      else if (this.tab === 'directory') {
+        // 走读生不列入待分床，转住校时仍可按学号精确查找。
+        rows = d.students.filter(s => !s.stay_id && (s.residence_type !== 'day' ||
+          (this.search.trim() && s.number === this.search.trim())))
+      } else rows = d.students.filter(s => !!s.stay_id)
       const q = this.search.trim()
       return rows.filter(r => (!this.room || r.room_id === this.room || this.tab === 'directory') &&
         [r.name, r.classes, r.number, r.location, labels[r.kind], r.legacy].some(t => (t || '').includes(q)))
@@ -223,6 +227,7 @@ export function workspace(api, notify) {
           title += row.classes ? ' · ' + row.classes : ''
           if (!row.stay_id) {
             subtitle = '学号 ' + row.number + (row.legacy ? ' · 原登记 ' + row.legacy : '')
+            if (row.residence_type === 'day') subtitle += ' · 走读，分床后转为住校'
           } else if (!d.family) {
             const mark = row.marks.evening
             badge = labels[mark] || '未查'

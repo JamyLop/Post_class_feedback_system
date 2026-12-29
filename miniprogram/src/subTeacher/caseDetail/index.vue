@@ -68,7 +68,8 @@
             <view class="field"><text class="dt">性别</text><text class="dd">{{ detail.student_profile.gender || '—' }}</text></view>
             <view class="field"><text class="dt">来源学校</text><text class="dd">{{ detail.student_profile.source_school || '—' }}</text></view>
             <DormReference v-if="['admin','deyu_director','teacher'].includes(auth.role)" :student="detail.student_id" />
-            <view class="field"><text class="dt">宿舍号</text><text class="dd">{{ detail.student_profile.dorm_number || '—' }}</text></view>
+            <view v-if="detail.student_profile.residence_type === 'day'" class="field"><text class="dt">住宿方式</text><text class="dd">走读</text></view>
+            <view v-else class="field"><text class="dt">宿舍号</text><text class="dd">{{ detail.student_profile.dorm_number || '—' }}</text></view>
           </view>
         </view>
 

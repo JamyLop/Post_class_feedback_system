@@ -43,10 +43,7 @@
           <text class="field-label">生源地学校</text>
           <input v-model="form.source_school" placeholder="填写学生原就读学校" class="input" />
         </view>
-        <view class="field">
-          <text class="field-label">宿舍号</text>
-          <input v-model="form.dorm_number" placeholder="例如：3号楼205" class="input" />
-        </view>
+        <EnrollmentResidence v-model="form.residence" />
         <view class="field">
           <text class="field-label">了解渠道</text>
           <input v-model="form.channel" placeholder="选填，例如：转介绍 / 线上咨询" class="input" />
@@ -96,6 +93,8 @@
 </template>
 
 <script setup>
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../../../frontend/src/utils/enrollmentResidence.js'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
@@ -114,7 +113,7 @@ const form = reactive({
   ethnicity: '',
   grade: '',
   source_school: '',
-  dorm_number: '',
+  residence: null,
   channel: '',
   consultant_id: null,
   enrollment_month: 7,
@@ -183,6 +182,11 @@ function validate() {
     uni.showToast({ title: '请填写学生姓名', icon: 'none' })
     return false
   }
+  const error = residenceError(form.residence)
+  if (error) {
+    uni.showToast({ title: error, icon: 'none' })
+    return false
+  }
   if (!form.enrollment_month || !form.seat_number) {
     uni.showToast({ title: '请填写入学月份和班级位号', icon: 'none' })
     return false
@@ -200,7 +204,7 @@ async function handleSubmit() {
       ethnicity: form.ethnicity.trim(),
       grade: form.grade.trim(),
       source_school: form.source_school.trim(),
-      dorm_number: form.dorm_number.trim(),
+      ...residencePayload(form.residence),
       channel: form.channel.trim(),
       consultant_id: form.consultant_id || null,
       enrollment_month: form.enrollment_month,

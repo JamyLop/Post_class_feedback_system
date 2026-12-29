@@ -57,9 +57,7 @@
             <el-form-item label="生源地学校">
               <el-input v-model="newForm.source_school" placeholder="填写学生原就读学校" maxlength="128" />
             </el-form-item>
-            <el-form-item label="宿舍号">
-              <el-input v-model="newForm.dorm_number" placeholder="例如：3号楼205" maxlength="32" />
-            </el-form-item>
+            <EnrollmentResidence v-model="newForm.residence" />
             <el-form-item label="了解渠道">
               <el-input v-model="newForm.channel" placeholder="选填，例如：转介绍 / 线上咨询" maxlength="64" clearable />
             </el-form-item>
@@ -90,6 +88,10 @@
             <el-table-column prop="name" label="姓名" width="120" />
             <el-table-column prop="username" label="登录用户名" />
           </el-table>
+          <el-form v-if="needsDorm.length" label-position="top" class="enrollment-dorms">
+            <EnrollmentResidence v-for="stu in needsDorm" :key="stu.id" v-model="choices[stu.id]"
+              :label="stu.name + '（' + stu.username + '）住宿方式'" />
+          </el-form>
         </el-tab-pane>
       </el-tabs>
       <template #footer>
@@ -107,7 +109,9 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import EnrollmentResidence from '../../components/EnrollmentResidence.vue'
+import { residenceError, residencePayload } from '../../utils/enrollmentResidence.js'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowLeft, Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -119,6 +123,8 @@ const students = ref([])
 const candidates = ref([])
 const keyword = ref('')
 const selected = ref([])
+const needsDorm = computed(() => selected.value.filter(s => s.needs_enrollment_dorm))
+const choices = ref({})
 const enrollMonth = ref(7)
 const loading = ref(false)
 const dialogVisible = ref(false)
@@ -126,7 +132,7 @@ const activeTab = ref('create')
 const creating = ref(false)
 const classInfo = ref(null)
 const consultantOptions = ref([])
-const newForm = reactive({ name: '', gender: '', ethnicity: '', grade: '', source_school: '', dorm_number: '', channel: '', consultant_id: null, enrollment_month: 7, seat_number: 1 })
+const newForm = reactive({ name: '', gender: '', ethnicity: '', grade: '', source_school: '', residence: null, channel: '', consultant_id: null, enrollment_month: 7, seat_number: 1 })
 
 async function load() {
   loading.value = true
@@ -147,7 +153,7 @@ async function openAddDialog() {
   keyword.value = ''
   selected.value = []
   candidates.value = await listUsers('student', '')
-  Object.assign(newForm, { name: '', gender: '', ethnicity: '', grade: classInfo.value?.grade || '', source_school: '', dorm_number: '', channel: '', consultant_id: null, enrollment_month: 7, seat_number: 1 })
+  Object.assign(newForm, { name: '', gender: '', ethnicity: '', grade: classInfo.value?.grade || '', source_school: '', residence: null, channel: '', consultant_id: null, enrollment_month: 7, seat_number: 1 })
   // 咨询老师选填：班主任可只读查询 teacher / consultant 名单
   try {
     const [teachers, consultants] = await Promise.all([
@@ -165,12 +171,19 @@ async function onSearch() {
 }
 
 async function onAdd() {
+  const residences = {}
+  for (const stu of needsDorm.value) {
+    const choice = choices.value[stu.id]
+    const error = residenceError(choice)
+    if (error) return ElMessage.warning(`${stu.name}，${error}`)
+    residences[stu.id] = residencePayload(choice)
+  }
   try {
     const extra = enrollMonth.value ? { enrollment_month: enrollMonth.value } : {}
     const tmpIds = new Set(
       selected.value.filter((s) => `${s.username || ''}`.startsWith('ZX')).map((s) => s.id),
     )
-    const added = await addStudents(classId, selected.value.map((s) => s.id), extra)
+    const added = await addStudents(classId, selected.value.map((s) => s.id), { ...extra, residences })
     const renamed = (added || []).filter((s) => tmpIds.has(s.id) && !`${s.username || ''}`.startsWith('ZX'))
     ElMessage.success(renamed.length ? `添加成功，其中 ${renamed.length} 个临时账号已重编正式学号` : '添加成功')
     dialogVisible.value = false
@@ -185,6 +198,8 @@ async function onCreateAndAdd() {
     ElMessage.warning('请填写学生姓名')
     return
   }
+  const error = residenceError(newForm.residence)
+  if (error) return ElMessage.warning(error)
   if (!newForm.enrollment_month || !newForm.seat_number) return ElMessage.warning('请填写入学月份和班级位号')
   creating.value = true
   try {
@@ -194,7 +209,7 @@ async function onCreateAndAdd() {
       ethnicity: newForm.ethnicity?.trim() || '',
       grade: newForm.grade?.trim() || '',
       source_school: newForm.source_school?.trim() || '',
-      dorm_number: newForm.dorm_number?.trim() || '',
+      ...residencePayload(newForm.residence),
       channel: newForm.channel?.trim() || '',
       consultant_id: newForm.consultant_id || null,
       enrollment_month: newForm.enrollment_month,
@@ -202,7 +217,7 @@ async function onCreateAndAdd() {
     })
     ElMessage.success('新建学生并加入班级成功，账号已自动生成')
     dialogVisible.value = false
-    Object.assign(newForm, { name: '', gender: '', ethnicity: '', grade: classInfo.value?.grade || '', source_school: '', dorm_number: '', channel: '', consultant_id: null, enrollment_month: 7, seat_number: 1 })
+    Object.assign(newForm, { name: '', gender: '', ethnicity: '', grade: classInfo.value?.grade || '', source_school: '', residence: null, channel: '', consultant_id: null, enrollment_month: 7, seat_number: 1 })
     load()
   } catch (err) {
     ElMessage.error(err.response?.data?.detail || '创建失败')
@@ -212,6 +227,7 @@ async function onCreateAndAdd() {
 }
 
 function onDialogClose() {
+  choices.value = {}
   selected.value = []
   creating.value = false
 }
@@ -220,6 +236,7 @@ onMounted(load)
 </script>
 
 <style scoped>
+.enrollment-dorms { margin-top: 12px; max-height: 220px; overflow-y: auto; }
 .class-students-page {
   display: flex;
   flex-direction: column;
