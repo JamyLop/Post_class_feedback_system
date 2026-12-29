@@ -41,15 +41,16 @@ from app.services.monthly_sms_schedule import school_now
 from app.services.student_case_service import audit, family_student_ids
 
 router = APIRouter(prefix="/dormitory", tags=["住宿管理"])
-admin = require_roles([ROLE_ADMIN])
-operator = require_roles([ROLE_ADMIN, ROLE_DORM])
-viewer = require_roles([ROLE_ADMIN, ROLE_DORM, ROLE_DEYU_DIRECTOR, ROLE_TEACHER, ROLE_STUDENT, ROLE_PARENT])
+# 仅在宿舍模块内共用管理权限。操作和审计仍使用本人身份。
+DORM_ADMIN_ROLES = [ROLE_ADMIN, ROLE_DEYU_DIRECTOR]
+DORM_OPERATOR_ROLES = [*DORM_ADMIN_ROLES, ROLE_DORM]
+DORM_STAFF_ROLES = [*DORM_OPERATOR_ROLES, ROLE_TEACHER]
 Database = Annotated[Session, Depends(get_db)]
-Admin = Annotated[User, Depends(admin)]
-Operator = Annotated[User, Depends(operator)]
-Viewer = Annotated[User, Depends(viewer)]
-HistoryViewer = Annotated[User, Depends(require_roles([ROLE_ADMIN, ROLE_DORM, ROLE_DEYU_DIRECTOR, ROLE_TEACHER]))]
 families = (ROLE_STUDENT, ROLE_PARENT)
+DormAdmin = Annotated[User, Depends(require_roles(DORM_ADMIN_ROLES))]
+Operator = Annotated[User, Depends(require_roles(DORM_OPERATOR_ROLES))]
+Viewer = Annotated[User, Depends(require_roles([*DORM_STAFF_ROLES, *families]))]
+HistoryViewer = Annotated[User, Depends(require_roles(DORM_STAFF_ROLES))]
 
 
 class Form(BaseModel):
@@ -136,13 +137,13 @@ def validate_manager(db, manager_id):
 
 
 @router.post("/buildings")
-def add_building(body: BuildingForm, db: Database, user: Admin):
+def add_building(body: BuildingForm, db: Database, user: DormAdmin):
     validate_manager(db, body.manager_id)
     return save(db, user, Building(**body.model_dump()), "building")
 
 
 @router.put("/buildings/{building_id}")
-def update_building(building_id: int, body: BuildingForm, db: Database, user: Admin):
+def update_building(building_id: int, body: BuildingForm, db: Database, user: DormAdmin):
     building = db.get(Building, building_id, with_for_update=True)
     require(building, "楼栋不存在", 404)
     validate_manager(db, body.manager_id)
@@ -152,7 +153,7 @@ def update_building(building_id: int, body: BuildingForm, db: Database, user: Ad
 
 
 @router.post("/rooms")
-def add_room(body: RoomForm, db: Database, user: Admin):
+def add_room(body: RoomForm, db: Database, user: DormAdmin):
     require(db.get(Building, body.building_id), "请选择楼栋", 422)
     return save(db, user, Room(**body.model_dump()), "room")
 
@@ -253,13 +254,13 @@ def allowed_actions(user, row):
     if row.status not in ("pending", "absent", "late", "failed"):
         return []
     if row.kind == "leave":
-        if user.role in (ROLE_ADMIN, ROLE_TEACHER):
+        if user.role in DORM_ADMIN_ROLES or user.role == ROLE_TEACHER:
             return ["approved", "rejected"]
         if user.role == ROLE_STUDENT:
             return ["cancelled"]
-    elif row.kind == "hygiene" and user.role in (ROLE_ADMIN, ROLE_DORM):
+    elif row.kind == "hygiene" and user.role in DORM_OPERATOR_ROLES:
         return ["done"]
-    elif row.kind in ("evening", "discipline") and user.role in (ROLE_ADMIN, ROLE_TEACHER, ROLE_DORM):
+    elif row.kind in ("evening", "discipline") and user.role in DORM_STAFF_ROLES:
         if not row.reply:
             return ["done"]
     return []
@@ -347,7 +348,7 @@ def record(body: Entry, db: Database, user: Viewer):
     today = school_now().date()
     kind = body.kind
     require(
-        user.role in (ROLE_ADMIN, ROLE_DORM)
+        user.role in DORM_OPERATOR_ROLES
         or (user.role in (ROLE_STUDENT, ROLE_TEACHER) and kind == "leave")
     )
     require(body.day == today or kind == "leave", "只能登记今天的情况，请刷新", 422)
@@ -477,8 +478,8 @@ def overview(
     first = day.replace(day=1)
     last = date(first.year + int(first.month == 12), first.month % 12 + 1, 1)
     family = user.role in families
-    setup = user.role == ROLE_ADMIN and student_id is None
-    operate = user.role in (ROLE_DORM, ROLE_ADMIN) and student_id is None
+    setup = user.role in DORM_ADMIN_ROLES and student_id is None
+    operate = user.role in DORM_OPERATOR_ROLES and student_id is None
     stays = scoped_stays(db, user)
     if student_id is not None:
         stays = stays.filter(Stay.student_id == student_id)
@@ -487,6 +488,8 @@ def overview(
     stays = stays.order_by(Stay.id.desc()).all()
     locations = {s.id: f"{b.name} {r.number} · {s.bed}床" for s, r, b in stays}
     active = {s.student_id: s for s, _, _ in stays if s.ended_at is None}
+    # 班主任没有全楼房间目录，按已经过权限筛选的入住记录提供分组信息。
+    room_info = {r.id: (b.name, r.number) for s, r, b in stays if s.ended_at is None}
     names = db.query(User.id, User.name, User.username, User.dorm_number).filter(User.role == ROLE_STUDENT)
     if setup:
         names = names.filter(or_(User.status == USER_STATUS_ACTIVE, User.id.in_(active.keys())))
@@ -503,7 +506,7 @@ def overview(
             classes[sid].append(name)
     rooms = {}
     buildings, managers = [], []
-    if operate or (user.role == ROLE_DEYU_DIRECTOR and not student_id):
+    if operate:
         for r, b in rooms_for(db, user).add_entity(Building).order_by(Building.name, Room.number):
             rooms[r.id] = {
                 "id": r.id,
@@ -587,6 +590,9 @@ def overview(
                 "legacy": u.dorm_number if setup and not stay else "",
                 "stay_id": stay.id if stay else None,
                 "room_id": stay.room_id if stay else None,
+                "building_name": room_info[stay.room_id][0] if stay else "",
+                "room_number": room_info[stay.room_id][1] if stay else "",
+                "bed": stay.bed if stay else None,
                 "location": locations[stay.id] if stay else "",
                 "marks": marks[sid],
                 "check_ids": check_ids[sid],
@@ -616,7 +622,7 @@ def overview(
         "setup": setup,
         "operate": operate,
         "family": family,
-        "request": user.role in (ROLE_ADMIN, ROLE_TEACHER, ROLE_STUDENT, ROLE_DORM),
+        "request": user.role in DORM_STAFF_ROLES or user.role == ROLE_STUDENT,
         "students": students,
         "rooms": list(rooms.values()),
         "buildings": buildings,

@@ -10,7 +10,111 @@ test('宿管仅有宿舍入口，任课和咨询端无入口', () => {
   }
 })
 
-test('首页只有在寝和请假，直接写入并可无原因切换，不重复提交', async () => {
+test('校长和德育主任共用宿舍管理入口，可从空名单建楼建房、分配宿管并分床', async () => {
+  const day = '2026-12-29'
+  const data = { today: day, day, setup: true, operate: true, request: true,
+    rooms: [], buildings: [], students: [], records: [], managers: [{ id: 9, name: '宿管老师' }] }
+  const requests = []
+  const send = async (url, body) => { requests.push([url, body]); return { id: 2 } }
+  const vm = workspace({ get: async () => data, post: send, put: send }, () => {})
+  await vm.load()
+  assert.deepEqual(vm.tabs.map(t => t.id), ['residents', 'manage', 'todo', 'records', 'rooms', 'directory', 'history'])
+  assert.equal(vm.emptyRosterAction.id, 'rooms')
+  vm.select('rooms')
+  vm.open('building')
+  vm.set('name', '南楼')
+  await vm.save()
+  data.buildings.push({ id: 2, name: '南楼', manager_id: null })
+  vm.open('room')
+  vm.set('building_id', 2)
+  vm.set('number', '201')
+  vm.set('capacity', 4)
+  await vm.save()
+  vm.open('manager', vm.buildings[0])
+  assert.equal(vm.fields[0].options[1].id, 9)
+  vm.set('manager_id', 9)
+  await vm.save()
+  assert.deepEqual(requests, [
+    ['/dormitory/buildings', { name: '南楼' }],
+    ['/dormitory/rooms', { building_id: 2, number: '201', capacity: 4 }],
+    ['/dormitory/buildings/2', { name: '南楼', manager_id: 9 }],
+  ])
+  data.rooms.push({ id: 3, name: '南楼 201', capacity: 4, free: [1, 2, 3, 4] })
+  assert.deepEqual(vm.visible[0].actions.map(a => a.id), ['hygiene'])
+  vm.select('residents')
+  assert.equal(vm.emptyRosterAction.id, 'directory')
+  data.students.push({id: 1, name: '演示', number: '001'})
+  vm.select('directory')
+  assert.deepEqual(vm.visible[0].actions.map(a => a.id), ['move'])
+  vm.select('residents')
+  data.setup = false
+  vm.open('building')
+  assert.equal(vm.dialog, null)
+  assert.equal(vm.emptyRosterAction, null)
+})
+
+test('住宿名单按楼栋和房间分组，搜索后仍按床号列出本寝可见成员，保留筛选', () => {
+  const vm = workspace()
+  const students = [
+    [3, '南楼', '210', 2], [1, '南楼', '206', 10], [2, '北楼', '206', 1], [1, '南楼', '206', 3],
+  ].map(([room_id, building_name, room_number, bed], i) => ({
+    id: i+1, stay_id: i+1, name: '成员' + i, room_id, building_name, room_number, bed,
+    location: building_name + ' ' + room_number + ' · ' + bed + '床', marks: i === 1 ? { evening: 'on_leave' } : {},
+  }))
+  vm.data = { students: [...students, {id: 5, marks: {}}], today: '2026-12-29', day: '2026-12-29',
+    rooms: [], records: [], request: true, operate: false }
+  vm.limit = 1
+  assert.equal(vm.floors.length, 2)
+  assert.deepEqual(vm.floors.find(f => f.name === '南楼').rooms.map(r => r.number), ['206', '210'])
+  vm.search = '成员1'
+  assert.equal(vm.floors.length, 1)
+  const room = vm.floors[0].rooms[0]
+  assert.deepEqual([room.total, room.unchecked, room.leave], [2, 1, 1])
+  vm.openRoomId = room.id
+  assert.deepEqual(vm.roomDetail.members.map(m => [m.bed, m.match]), [[3, false], [10, true]])
+  assert.ok(vm.roomDetail.members.every(m => !m.quick && m.actions[0].id === 'leave'))
+  vm.openRoomId = null
+  assert.equal(vm.search, '成员1')
+  vm.openRoomId = room.id
+  vm.select('records')
+  assert.equal(vm.openRoomId, null)
+  vm.select('residents')
+  vm.data.family = true
+  vm.openRoomId = room.id
+  assert.deepEqual(vm.floors, [])
+  assert.equal(vm.roomDetail, null)
+})
+
+test('弹窗从旧版床位文本读取房号，登记和更正后刷新进度，历史日期只读', async () => {
+  const day = '2026-12-29'
+  const s = { id: 1, stay_id: 1, room_id: 7, location: '男生宿舍二楼 206 · 4床', marks: {}, check_ids: {} }
+  const data = { today: day, day, operate: true, rooms: [], records: [], students: [s] }
+  const write = async (_, body) => {
+    s.marks.evening = body.status
+    s.check_ids.evening = 42
+    return { id: 42 }
+  }
+  const vm = workspace({ get: async () => structuredClone(data), post: write, put: write })
+  await vm.load()
+  vm.openRoomId = 7
+  assert.equal(vm.roomDetail.title, '男生宿舍二楼 · 206 宿舍')
+  assert.equal(vm.roomDetail.members[0].bed, 4)
+  assert.equal(vm.roomDetail.unchecked, 1)
+  await vm.check(vm.roomDetail.members[0].row, 'on_leave')
+  assert.equal(vm.roomDetail.unchecked, 0)
+  assert.equal(vm.floors[0].rooms[0].leave, 1)
+  await vm.check(vm.roomDetail.members[0].row, 'present')
+  assert.equal(vm.floors[0].rooms[0].leave, 0)
+  assert.equal(vm.roomDetail.members[0].badge, '在寝')
+  vm.data.day = '2026-12-28'
+  assert.equal(vm.roomDetail.members[0].quick, false)
+  data.students = []
+  await vm.load()
+  assert.equal(vm.roomDetail, null)
+  assert.equal(vm.openRoomId, null)
+})
+
+test('宿舍成员只有在寝和请假，直接写入并可无原因切换，不重复提交', async () => {
   const day = '2026-12-26', requests = []
   const data = { today: day, day, shift: 'morning', operate: true, request: true, rooms: [], records: [],
     students: [{ id: 1, stay_id: 7, marks: {}, check_ids: {} }] }

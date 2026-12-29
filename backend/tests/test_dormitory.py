@@ -54,14 +54,63 @@ def campus(client, db, seed_users, auth):
     return call, ids, today.isoformat()
 
 
+def test_deyu_has_same_dormitory_permissions_as_admin(campus, client, auth, db):
+    call, ids, day = campus
+    view = call("deyu1")
+    assert view == call("admin")
+    assert view["setup"] and view["operate"] and view["request"]
+    assert {m["id"] for m in view["managers"]} == {ids["dorm1"], ids["dorm2"]}
+    assert [s["number"] for s in view["students"] if not s["stay_id"]] == ["student3"]
+    single = call("deyu1", f"overview?student_id={ids['student1']}")
+    assert not single["setup"] and not single["buildings"] and not single["managers"]
+    assert client.get("/api/admin/invite-codes", headers=auth("deyu1")).status_code == 403
+
+    bid = call("deyu1", "buildings", name="新楼", manager_id=ids["dorm1"])["id"]
+    room = dict(building_id=bid, number="301", capacity=4)
+    rid = call("deyu1", "rooms", **room)["id"]
+    assert rid in {r["id"] for r in call("dorm1")["rooms"]}
+    path = f"buildings/{bid}"
+    call("deyu1", path, 422, name="新楼", manager_id=ids["teacher1"])
+    call("deyu1", path, name="新楼", manager_id=ids["dorm2"])
+    assert rid not in {r["id"] for r in call("dorm1")["rooms"]}
+    assert rid in {r["id"] for r in call("dorm2")["rooms"]}
+    assert next(b for b in call("admin")["buildings"] if b["id"] == bid)["manager_id"] == ids["dorm2"]
+    for who in ("dorm1", "teacher1", "student1", "parent1"):
+        other = call(who)
+        assert not other["setup"] and not other["managers"] and not other["buildings"]
+        call(who, "buildings", 403, name="越权楼栋")
+        call(who, "rooms", 403, **room)
+        call(who, path, 403, name="新楼", manager_id=ids["dorm1"])
+
+    sid = ids["student3"]
+    stay = call("deyu1", "moves", student_id=sid, room_id=rid, bed=1)["id"]
+    check = call("deyu1", "records", stay_id=stay, kind="evening", day=day, status="present")["id"]
+    call("deyu1", f"checks/{check}", previous="present", status="on_leave")
+    assert db.get(DormRecord, check).actor_id == ids["deyu1"]
+    batch = call("deyu1", "room-checks", room_id=ids["room1"], day=day, kind="evening", stay_ids=[ids["stay1"]])
+    assert batch["count"] == 1
+    hygiene = call("deyu1", "records", kind="hygiene", room_id=rid, day=day, status="failed", note="待整改")
+    discipline = call("deyu1", "records", kind="discipline", stay_id=stay, day=day, note="待跟进")
+    leave = call("student1", "records", kind="leave", day=day, through=day, stay_id=ids["stay1"], note="住宿请假")
+    assert call("deyu1") == call("admin")
+    for item in (hygiene, discipline):
+        call("deyu1", f"records/{item['id']}", status="done", reply="已处理")
+    call("deyu1", f"records/{leave['id']}", status="approved")
+    moved = call("deyu1", "moves", student_id=sid, stay_id=stay, room_id=ids["room1"], bed=2)["id"]
+    call("deyu1", "moves", student_id=sid, stay_id=moved)
+    assert db.get(DormStay, moved).ended_at is not None
+
+
 def test_scope_and_move(campus, db, client, auth):
     call, ids, _ = campus
     for who in ("teacher1", "student1", "parent1", "dorm1"):
         assert [s["id"] for s in call(who)["students"]] == [ids["student1"]]
+    student = call("teacher1")["students"][0]
+    assert (student["building_name"], student["room_number"], student["bed"]) == ("1号楼", "101", 1)
     assert call("teacher2")["students"] == []
     assert client.get("/api/users?role=student", headers=auth("dorm1")).status_code == 403
     call("subject", code=403)
-    call("deyu1", "moves", 403, student_id=ids["student1"])
+    call("teacher1", "moves", 403, student_id=ids["student1"])
     call("admin", "moves", 422, student_id=ids["student3"], room_id=ids["room1"], bed=3)
     call("admin", "moves", 409, student_id=ids["student3"], room_id=ids["room1"], bed=1)
     move = {"student_id": ids["student1"], "stay_id": ids["stay1"]}
@@ -106,7 +155,7 @@ def test_roster_beds_and_class_labels(campus, db):
 def test_direct_check_without_reason(campus):
     call, ids, day = campus
     body = dict(day=day, stay_id=ids["stay1"], kind="evening", status="on_leave")
-    for who in ("teacher1", "student1", "parent1", "dorm2", "deyu1"):
+    for who in ("teacher1", "student1", "parent1", "dorm2"):
         call(who, "records", 403, **body)
     check_id = call("dorm1", "records", **body)["id"]
     call("dorm1", "records", 409, **body)
@@ -136,7 +185,7 @@ def test_records(campus):
     call, ids, day = campus
     entry = {"day": day, "stay_id": ids["stay1"]}
     mark = dict(**entry, kind="evening", status="absent")
-    for who in ("student1", "teacher1", "dorm2", "parent1", "deyu1"):
+    for who in ("student1", "teacher1", "dorm2", "parent1"):
         call(who, "records", 403, **mark)
     rid = call("dorm1", "records", **mark)["id"]
     call("dorm1", "records", 409, **mark)

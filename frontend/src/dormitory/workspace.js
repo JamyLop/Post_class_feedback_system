@@ -14,13 +14,20 @@ export function reference(s) {
 }
 const option = (id, name) => ({ id, name })
 const choices = keys => keys.map(k => option(k, labels[k]))
+// 兼容尚未返回独立楼栋、房间和床号字段的服务端。分组始终用房间 ID。
+function roomAddress(student) {
+  if (student.room_number) return { building: student.building_name, number: student.room_number, bed: student.bed }
+  const parts = student.location?.match(/^(.*)\s+(\S+)\s*·\s*(\d+)床$/)
+  return { building: parts?.[1] || '宿舍', number: parts?.[2] || student.location || '未标房号', bed: Number(parts?.[3]) || 0 }
+}
+
 export function workspace(api, notify) {
   let revision = 0, nightRevision = 0
   const results = ['present', 'on_leave']
   return {
     data: null, busy: false, saving: false, error: false, tab: 'residents', search: '', room: 0,
     checking: {}, detailStatus: '', dialog: null, fields: [], form: {}, limit: 40,
-    detailClass: '', detailRoom: null,
+    detailClass: '', detailRoom: null, openRoomId: null,
     night: null,
     nightRanges: [option(7, '近一周'), option(30, '近一个月'), option(90, '近三个月')],
     showNight(student) {
@@ -68,6 +75,10 @@ export function workspace(api, notify) {
         if (current === nightRevision) state.busy = false
       }
     },
+    get emptyRosterAction() {
+      if (!this.data?.setup || this.tab !== 'residents' || this.data.students.some(s => s.stay_id)) return null
+      return this.data.rooms.length ? option('directory', '为学生分床') : option('rooms', '设置楼栋房间')
+    },
     get tabs() {
       const d = this.data
       if (!d) return []
@@ -97,6 +108,51 @@ export function workspace(api, notify) {
       const q = this.search.trim()
       return rows.filter(r => (!this.room || r.room_id === this.room || this.tab === 'directory') &&
         [r.name, r.classes, r.number, r.location, labels[r.kind], r.legacy].some(t => (t || '').includes(q)))
+    },
+    get roomView() {
+      return this.tab === 'residents' && !!this.data && !this.data.family
+    },
+    get floors() {
+      if (!this.roomView) return []
+      // 搜索定位到房间。人数和查寝进度按本账号有权查看的整间宿舍计算，不受分页限制。
+      const matches = this.rows
+      const rooms = new Map()
+      const floors = new Map()
+      for (const s of matches) {
+        if (rooms.has(s.room_id)) continue
+        const { building, number } = roomAddress(s)
+        if (!floors.has(building)) floors.set(building, { name: building, rooms: [], total: 0 })
+        const room = { id: s.room_id, building, number, total: 0, unchecked: 0, leave: 0, abnormal: 0 }
+        rooms.set(s.room_id, room)
+        floors.get(building).rooms.push(room)
+      }
+      for (const s of this.data.students) {
+        const room = rooms.get(s.room_id)
+        if (!s.stay_id || !room) continue
+        floors.get(room.building).total++
+        room.total++
+        const mark = s.marks.evening
+        if (!mark) room.unchecked++
+        if (mark === 'on_leave' || mark === 'excused') room.leave++
+        if (mark === 'absent' || mark === 'late') room.abnormal++
+      }
+      const ordered = [...floors.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+      for (const floor of ordered) {
+        floor.rooms.sort((a, b) => a.number.localeCompare(b.number, 'zh-CN', { numeric: true }))
+      }
+      return ordered
+    },
+    get roomDetail() {
+      if (!this.roomView || this.openRoomId == null) return null
+      const students = this.data.students.filter(s => s.stay_id && s.room_id === this.openRoomId)
+      if (!students.length) return null
+      const { building, number } = roomAddress(students[0])
+      const matches = this.search.trim() ? new Set(this.rows.map(s => s.id)) : null
+      const members = this.itemsFor(students).map(item => ({
+        ...item, bed: roomAddress(item.row).bed, match: !!matches?.has(item.row.id),
+      })).sort((a, b) => a.bed - b.bed)
+      const unchecked = members.filter(m => !m.row.marks.evening).length
+      return { title: building + ' · ' + number + ' 宿舍', members, unchecked, day: this.data.day }
     },
     get remaining() {
       if (!this.data?.operate || this.tab !== 'manage' || this.data.day !== this.data.today ||
@@ -155,7 +211,10 @@ export function workspace(api, notify) {
       }
     },
     get visible() {
-      return this.rows.slice(0, this.limit).map(row => {
+      return this.itemsFor(this.rows.slice(0, this.limit))
+    },
+    itemsFor(rows) {
+      return rows.map(row => {
         const actions = []
         const d = this.data
         let title = row.name, subtitle = row.location, detail = '', badge = '', warn = false
@@ -202,7 +261,7 @@ export function workspace(api, notify) {
     get buildings() {
       return this.data.buildings.map(b => ({ ...b, manager: this.data.managers.find(m => m.id === b.manager_id)?.name || '未分配' }))
     },
-    select(tab) { this.tab = tab; this.showDetail(); this.limit = 40; this.search = ''; this.room = 0 },
+    select(tab) { this.tab = tab; this.openRoomId = null; this.showDetail(); this.limit = 40; this.search = ''; this.room = 0 },
     async load(day) {
       if (this.busy) return
       this.showNight()
@@ -215,9 +274,10 @@ export function workspace(api, notify) {
         const data = await api.get('/dormitory/overview', params)
         if (current !== revision) return
         this.data = data
+        if (!this.roomDetail) this.openRoomId = null
         if (!this.tabs.some(t => t.id === this.tab)) this.select('residents')
         if (!this.roomOptions.some(r => r.id === this.room)) this.room = 0
-      } catch { this.error = true; this.data = null }
+      } catch { this.error = true; this.data = null; this.openRoomId = null }
       finally { this.busy = false }
     },
     async check(row, status) {
@@ -249,6 +309,7 @@ export function workspace(api, notify) {
     },
     open(action, row = {}) {
       const d = this.data
+      if (['building', 'manager', 'room'].includes(action) && !d.setup) return
       let path = 'records', method = 'post', form = {}, fields = []
       const add = (key, label, type = 'text', options = [], optional = false) => fields.push({ key, label, type, options, optional })
       const pick = (key, label, options, optional) => add(key, label, 'select', options, optional)

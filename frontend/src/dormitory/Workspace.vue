@@ -46,7 +46,24 @@
       </template>
       <p v-if="vm.tab === 'records'" class="hint">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</p>
       <p v-if="vm.tab === 'residents' && !d.family && d.day !== d.today" class="hint">按当前名单查阅所选日期。往期入住与退宿请看入住历史。</p>
-      <article v-for="item in vm.visible" :key="vm.tab + item.row.id" class="line">
+      <section v-for="floor in floors" :key="floor.name" class="floor">
+        <h2>{{ floor.name }}<small>在住 {{ floor.rooms.length }} 间 · {{ floor.total }} 人</small></h2>
+        <div class="room-grid">
+          <button v-for="room in floor.rooms" :key="room.id" type="button" class="room-tile"
+            aria-haspopup="dialog" @click="vm.openRoomId = room.id">
+            <span class="room-number">{{ room.number }} 宿舍<span aria-hidden="true">›</span></span>
+            <span class="room-count">{{ room.total }} 人
+              <span v-if="room.unchecked">未查 {{ room.unchecked }}</span>
+              <span v-else class="complete">已查完</span>
+            </span>
+            <span v-if="room.leave || room.abnormal" class="room-flags">
+              <span v-if="room.leave">请假 {{ room.leave }}</span>
+              <span v-if="room.abnormal">异常 {{ room.abnormal }}</span>
+            </span>
+          </button>
+        </div>
+      </section>
+      <article v-for="item in vm.roomView ? [] : vm.visible" :key="vm.tab + item.row.id" class="line">
         <div class="person">
           <strong>{{ item.title }}</strong>
           <p>{{ item.subtitle }}</p>
@@ -54,24 +71,49 @@
         <div v-if="item.detail" class="detail">{{ item.detail }}</div>
         <el-button v-if="item.canViewNight" link type="primary" @click="vm.showNight(item.row)">就寝历史</el-button>
         <el-tag v-if="item.badge && !item.quick" :type="item.warn ? 'warning' : 'info'" effect="light">{{ item.badge }}</el-tag>
-        <div v-if="item.quick" class="tools check-buttons">
-          <el-button v-for="a in item.actions" :key="a.id" :type="a.id === 'present' ? 'primary' : 'warning'"
-            :plain="item.row.marks.evening !== a.id" :aria-pressed="item.row.marks.evening === a.id"
-            :loading="vm.checking[item.row.stay_id] === a.id" :disabled="!!vm.checking[item.row.stay_id]"
-            @click="vm.check(item.row, a.id)">{{ item.row.marks.evening === a.id ? '✓ ' : '' }}{{ a.name }}</el-button>
-        </div>
-        <div v-else-if="item.actions.length" class="tools">
+        <div v-if="item.actions.length" class="tools">
           <el-button v-for="a in item.actions" :key="a.id" :type="a.id === 'checkout' ? 'danger' : 'primary'"
             link size="small" @click="vm.open(a.id, item.row)">{{ a.name }}</el-button>
         </div>
       </article>
       <el-empty v-if="!vm.rows.length" :description="empty">
-        <el-button v-if="vm.tab === 'residents' && d.setup && !count" type="primary" @click="vm.select(d.rooms.length ? 'directory' : 'rooms')">
-          {{ d.rooms.length ? '为学生分床' : '设置楼栋房间' }}
+        <el-button v-if="vm.emptyRosterAction" type="primary" @click="vm.select(vm.emptyRosterAction.id)">
+          {{ vm.emptyRosterAction.name }}
         </el-button>
       </el-empty>
-      <el-button v-if="vm.limit < vm.rows.length" @click="vm.limit += 40">显示更多（共 {{ vm.rows.length }} 条）</el-button>
+      <el-button v-if="!vm.roomView && vm.limit < vm.rows.length" @click="vm.limit += 40">显示更多（共 {{ vm.rows.length }} 条）</el-button>
     </div>
+    <el-dialog :model-value="!!roomDetail" :title="roomDetail?.title" width="min(720px, 94vw)" top="9vh"
+      append-to-body destroy-on-close @update:model-value="vm.openRoomId = null">
+      <template v-if="roomDetail">
+        <div class="room-summary" aria-live="polite">
+          {{ roomDetail.day }} 晚查 · {{ roomDetail.members.length }} 人 ·
+          {{ roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}
+        </div>
+        <div class="room-members">
+          <article v-for="item in roomDetail.members" :key="item.row.stay_id" class="line member" :class="{ match: item.match }">
+            <div class="person">
+              <strong>{{ item.bed }} 床　{{ item.row.name }}</strong>
+              <p>{{ item.row.classes || '未填班级' }}</p>
+              <p v-if="item.detail">{{ item.detail }}</p>
+            </div>
+            <el-button link type="primary" @click="vm.showNight(item.row)">就寝历史</el-button>
+            <div v-if="item.quick" class="tools check-buttons">
+              <el-button v-for="a in item.actions" :key="a.id" :type="a.id === 'present' ? 'primary' : 'warning'"
+                :plain="item.row.marks.evening !== a.id" :aria-pressed="item.row.marks.evening === a.id"
+                :loading="vm.checking[item.row.stay_id] === a.id" :disabled="!!vm.checking[item.row.stay_id]"
+                @click="vm.check(item.row, a.id)">{{ item.row.marks.evening === a.id ? '✓ ' : '' }}{{ a.name }}</el-button>
+            </div>
+            <template v-else>
+              <el-tag :type="item.warn ? 'warning' : 'info'">{{ item.badge }}</el-tag>
+              <el-button v-for="a in item.actions" :key="a.id" link type="primary" @click="vm.open(a.id, item.row)">
+                {{ a.name }}
+              </el-button>
+            </template>
+          </article>
+        </div>
+      </template>
+    </el-dialog>
     <el-dialog :model-value="!!detail" :title="detail?.title" width="min(760px, 94vw)" top="10vh"
       append-to-body destroy-on-close @update:model-value="vm.showDetail()">
       <template v-if="detail">
@@ -161,6 +203,8 @@ import { workspace } from './workspace'
 const vm = reactive(workspace({ get: (url, params) => http.get(url, { params }), post: http.post, put: http.put },
   message => ElMessage.info(message)))
 const d = computed(() => vm.data)
+const floors = computed(() => vm.floors)
+const roomDetail = computed(() => vm.roomDetail)
 const night = computed(() => vm.night)
 const detail = computed(() => vm.checkDetail)
 const count = computed(() => d.value.students.filter(s => s.stay_id).length)
@@ -171,6 +215,23 @@ onMounted(() => vm.load())
 </script>
 <style scoped>
 .check-summary { background: #f4f7fb; padding: 4px 8px; border-radius: 8px; }
+.floor + .floor { margin-top: 26px; }
+.floor h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; font-size: 16px; margin: 0 0 12px; }
+.floor small { font-size: 13px; color: #61718a; font-weight: 400; }
+.room-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 12px; }
+.room-tile { display: flex; flex-direction: column; gap: 9px; padding: 15px 16px; color: inherit; background: #fff; font: inherit; border: 1px solid #dce5f0; border-radius: 8px; cursor: pointer; text-align: left; transition: background .15s, border-color .15s; }
+.room-tile:hover, .room-tile:focus-visible { border-color: #2878f5; background: #f5f9ff; }
+.room-number, .room-count { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.room-number { font-size: 17px; font-weight: 600; }
+.room-number span { color: #6283ae; font-size: 20px; line-height: 1; }
+.room-count { font-size: 13px; color: #536b88; }
+.room-count span { color: #195bb9; }
+.room-count .complete { color: #087a52; }
+.room-flags { display: flex; gap: 8px; font-size: 12px; color: #924907; }
+.room-summary { color: #445269; margin: 0 0 12px; }
+.room-members { max-height: 63vh; overflow-y: auto; overscroll-behavior: contain; }
+.member { color: #172033; }
+.member.match { background: #f0f6ff; }
 .night-dates { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; margin: 14px 0; }
 .night-dates :deep(.el-date-editor) { width: 100%; }
 .night-totals { display: flex; gap: 4px 16px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -219,6 +280,10 @@ p, .detail { font-size: 13px; line-height: 1.65; margin: 5px 0 0; color: #61718a
 .building, .hint { padding: 12px 0; font-size: 14px; }
 .context { margin: 0 0 18px; }
 @media(max-width: 700px) {
+  .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .room-tile { padding: 12px 10px; }
+  .room-number { font-size: 15px; }
+  .member .person { min-width: 120px; }
   .night-totals { display: grid; grid-template-columns: repeat(3, auto); gap: 4px; }
   .night-dates :deep(.el-input__wrapper) { padding: 0 5px; font-size: 12px; }
   .summary-links button { padding: 0 5px; gap: 3px; min-height: 40px; }

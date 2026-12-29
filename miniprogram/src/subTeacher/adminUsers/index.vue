@@ -71,12 +71,12 @@
                 <text class="invite-meta">已用 {{ c.used_count ?? 0 }}/{{ c.max_uses ?? 1 }} · {{ formatExpire(c.expires_at) }}</text>
               </view>
               <text v-if="c.status==='active'" class="danger-link" @click="disableCode(c)">停用</text>
-              <text v-else class="disabled-text">已停用</text>
+              <text v-else class="disabled-text">{{ c.status === 'used' ? '已使用' : '已停用' }}</text>
             </view>
           </view>
           <view v-else class="empty-text">暂无邀请码</view>
           <view class="create-row">
-            <picker :range="inviteRoleOptions" range-key="label" @change="e => newInviteRole = inviteRoleOptions[e.detail.value].value">
+            <picker :range="inviteRoleOptions" :value="inviteRoleIndex" range-key="label" @change="e => newInviteRole = inviteRoleOptions[e.detail.value].value">
               <view class="filter-btn">
                 <text class="filter-text">{{ inviteRoleLabel }}</text>
                 <text class="filter-arrow">›</text>
@@ -84,6 +84,7 @@
             </picker>
             <button class="btn-primary-sm" :loading="creatingInvite" :disabled="creatingInvite" @click="createCode">生成</button>
           </view>
+          <text v-if="newInviteRole === 'dorm_manager'" class="invite-meta">注册后，请在宿舍管理中为宿管老师分配楼栋。</text>
           <view class="invite-opts">
             <view class="opt-row">
               <text class="opt-label">使用次数</text>
@@ -177,6 +178,7 @@ import { onShow } from '@dcloudio/uni-app'
 import { useAuthStore } from '../../stores/auth'
 import { listUsers, createUser, updateUser, listInviteCodes, createInviteCode, disableInviteCode } from '../../api/studentCases'
 import { listSupervisors, assignSupervisor } from '../../api/studentCases'
+import { inviteRoleOptions } from '../../../../frontend/src/utils/inviteRoles.js'
 
 const auth = useAuthStore()
 const tab = ref('users')
@@ -338,8 +340,8 @@ const creatingInvite = ref(false)
 const newInviteRole = ref('teacher')
 const newInviteMaxUses = ref(1)
 const newInviteExpireDate = ref('')
-const inviteRoleOptions = roleOptions.filter(r => !['dorm_manager', 'student', 'parent', 'junior_supervisor', 'senior_supervisor'].includes(r.value))
-const inviteRoleLabel = computed(() => inviteRoleOptions.find(r => r.value === newInviteRole.value)?.label || '')
+const inviteRoleIndex = computed(() => inviteRoleOptions.findIndex(r => r.value === newInviteRole.value))
+const inviteRoleLabel = computed(() => inviteRoleOptions[inviteRoleIndex.value].label)
 function incMaxUses() { if (newInviteMaxUses.value < 10000) newInviteMaxUses.value += 1 }
 function decMaxUses() { if (newInviteMaxUses.value > 1) newInviteMaxUses.value -= 1 }
 function onExpireDateChange(e) { newInviteExpireDate.value = e.detail.value || '' }

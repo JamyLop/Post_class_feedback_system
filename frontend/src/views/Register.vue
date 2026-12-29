@@ -14,16 +14,14 @@
       <el-form :model="form" label-position="top" @keyup.enter="onSubmit">
         <el-form-item label="身份">
           <el-radio-group v-model="form.role" class="role-group">
-            <el-radio-button value="teacher">班主任</el-radio-button>
-            <el-radio-button value="subject_teacher">任课老师</el-radio-button>
-            <el-radio-button value="deyu_director">德育主任</el-radio-button>
-            <el-radio-button value="consultant">咨询老师</el-radio-button>
-            <el-radio-button value="admin">管理员</el-radio-button>
+            <el-radio-button v-for="item in inviteRoleOptions" :key="item.value" :value="item.value">
+              {{ item.label }}
+            </el-radio-button>
           </el-radio-group>
         </el-form-item>
 
         <el-form-item label="邀请码">
-          <el-input v-model="form.invite_code" placeholder="输入年级组发放的邀请码" clearable />
+          <el-input v-model="form.invite_code" placeholder="输入管理员发放的邀请码" clearable />
         </el-form-item>
 
         <el-form-item v-if="form.role === 'subject_teacher'" label="教授学科">
@@ -83,6 +81,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getCaptcha, register as registerApi } from '../api/auth'
+import { inviteRoleOptions } from '../utils/inviteRoles'
 
 const router = useRouter()
 const loading = ref(false)
@@ -173,7 +172,7 @@ async function onSubmit() {
       payload.subject = form.subject
     }
     await registerApi(payload)
-    ElMessage.success('注册成功，请登录')
+    ElMessage.success(form.role === 'dorm_manager' ? '注册成功，校长分配楼栋后即可查看住宿名单' : '注册成功，请登录')
     router.push('/login')
   } catch (e) {
     /* 等待一次性验证码刷新完成后再恢复注册按钮。 */
@@ -259,10 +258,17 @@ async function onSubmit() {
 
 .role-group {
   width: 100%;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
-.role-group :deep(.el-radio-button) { flex: 1; }
-.role-group :deep(.el-radio-button__inner) { width: 100%; }
+.role-group :deep(.el-radio-button .el-radio-button__inner) {
+  width: 100%;
+  padding-inline: 4px;
+  border-left: var(--el-border);
+  border-radius: 4px;
+  box-shadow: none;
+}
 
 .grid-2 {
   display: grid;

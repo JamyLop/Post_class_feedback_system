@@ -39,7 +39,27 @@
           <text>{{ b.name }} · {{ b.manager }}</text><text class="blue" @click="vm.open('manager',b)">分配宿管</text>
         </view>
       </view>
-      <view v-for="item in vm.visible" :key="item.row.id" class="card">
+      <view v-for="floor in floors" :key="floor.name" class="floor">
+        <view class="row">
+          <text class="name">{{ floor.name }}</text>
+          <text class="badge">在住 {{ floor.rooms.length }} 间 · {{ floor.total }} 人</text>
+        </view>
+        <view class="room-grid">
+          <button v-for="room in floor.rooms" :key="room.id" class="room-tile" @click="vm.openRoomId = room.id">
+            <view class="row name"><text>{{ room.number }} 宿舍</text><text class="badge">›</text></view>
+            <view class="row badge">
+              <text>{{ room.total }} 人</text>
+              <text v-if="room.unchecked" class="blue">未查 {{ room.unchecked }}</text>
+              <text v-else class="complete">已查完</text>
+            </view>
+            <view v-if="room.leave || room.abnormal" class="row badge warn">
+              <text v-if="room.leave">请假 {{ room.leave }}</text>
+              <text v-if="room.abnormal">异常 {{ room.abnormal }}</text>
+            </view>
+          </button>
+        </view>
+      </view>
+      <view v-for="item in listItems" :key="item.row.id" class="card">
         <view class="row">
           <text class="name">{{ item.title }}</text>
           <text class="badge" v-if="item.badge && !item.quick" :class="{warn:item.warn}">{{ item.badge }}</text>
@@ -49,22 +69,47 @@
           <button v-if="item.canViewNight" class="night-link" @click="vm.showNight(item.row)">就寝历史 ›</button>
         </view>
         <text v-if="item.detail" class="detail">{{ item.detail }}</text>
-        <view v-if="item.quick" class="actions check-buttons">
-          <button v-for="a in item.actions" :key="a.id" :class="{leave:a.id==='on_leave',marked:item.row.marks.evening===a.id, saving:vm.checking[item.row.stay_id]===a.id}"
-            :loading="vm.checking[item.row.stay_id]===a.id" :disabled="!!vm.checking[item.row.stay_id]"
-            @click="vm.check(item.row,a.id)">{{ item.row.marks.evening===a.id ? '✓ ' : '' }}{{ a.name }}</button>
-        </view>
-        <view v-else-if="item.actions.length" class="actions">
+        <view v-if="item.actions.length" class="actions">
           <button v-for="a in item.actions" :key="a.id" :class="{danger:a.id==='checkout'}"
             @click="vm.open(a.id, item.row)">{{ a.name }}</button>
         </view>
       </view>
       <view v-if="!vm.rows.length" class="empty">
         <text>{{ vm.tab === 'residents' ? '暂无符合条件的住宿学生' : '暂无记录' }}</text>
-        <button v-if="d.setup && vm.tab==='residents'" @click="vm.select(d.rooms.length ? 'directory' : 'rooms')">{{ d.rooms.length ? '为学生分床' : '设置楼栋房间' }}</button>
+        <button v-if="vm.emptyRosterAction" @click="vm.select(vm.emptyRosterAction.id)">{{ vm.emptyRosterAction.name }}</button>
       </view>
-      <button v-if="vm.rows.length > vm.limit" @click="vm.limit+=40">显示更多</button>
+      <button v-if="!vm.roomView && vm.rows.length > vm.limit" @click="vm.limit+=40">显示更多</button>
     </template>
+    <view v-if="roomDetail" class="mask" @click="vm.openRoomId = null">
+      <view class="panel roster" @click.stop>
+        <view class="row">
+          <text class="title">{{ roomDetail.title }}</text>
+          <button @click="vm.openRoomId = null">关闭</button>
+        </view>
+        <text class="note">{{ roomDetail.day }} 晚查 · {{ roomDetail.members.length }} 人 · {{ roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}</text>
+        <scroll-view scroll-y class="room-members" :key="vm.openRoomId">
+          <view v-for="item in roomDetail.members" :key="item.row.stay_id" class="roster-row" :class="{match:item.match}">
+            <view class="row">
+              <text class="name">{{ item.bed }} 床　{{ item.row.name }}</text>
+              <button class="night-link" @click="vm.showNight(item.row)">就寝历史 ›</button>
+            </view>
+            <view class="row">
+              <text class="badge">{{ item.row.classes || '未填班级' }}</text>
+              <text v-if="!item.quick" class="badge" :class="{warn:item.warn}">{{ item.badge }}</text>
+            </view>
+            <text v-if="item.detail" class="detail">{{ item.detail }}</text>
+            <view v-if="item.quick" class="actions check-buttons">
+              <button v-for="a in item.actions" :key="a.id" :class="{leave:a.id==='on_leave',marked:item.row.marks.evening===a.id, saving:vm.checking[item.row.stay_id]===a.id}"
+                :loading="vm.checking[item.row.stay_id]===a.id" :disabled="!!vm.checking[item.row.stay_id]"
+                @click="vm.check(item.row,a.id)">{{ item.row.marks.evening===a.id ? '✓ ' : '' }}{{ a.name }}</button>
+            </view>
+            <view v-else-if="item.actions.length" class="actions">
+              <button v-for="a in item.actions" :key="a.id" @click="vm.open(a.id,item.row)">{{ a.name }}</button>
+            </view>
+          </view>
+        </scroll-view>
+      </view>
+    </view>
     <view v-if="detail" class="mask" @click="vm.showDetail()">
       <view class="panel roster" @click.stop>
         <view class="row">
@@ -163,6 +208,9 @@ import { workspace } from '../../../frontend/src/dormitory/workspace.js'
 
 const vm = reactive(workspace(http, title => uni.showToast({ title, icon: 'none' })))
 const d = computed(() => vm.data)
+const floors = computed(() => vm.floors)
+const roomDetail = computed(() => vm.roomDetail)
+const listItems = computed(() => vm.roomView ? [] : vm.visible)
 const night = computed(() => vm.night)
 const detail = computed(() => vm.checkDetail)
 const rosterFilters = computed(() => {
@@ -193,6 +241,16 @@ onPullDownRefresh(async () => { await vm.load(d.value?.day); uni.stopPullDownRef
 .filters { margin: 20rpx 0; }
 .search { background: white; border-radius: 12rpx; padding: 16rpx 20rpx; flex: 1; min-width: 100rpx; }
 .card { background: white; border-radius: 18rpx; padding: 26rpx; margin: 18rpx 0; overflow-wrap: anywhere; }
+.floor { margin-top: 36rpx; }
+.room-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16rpx; margin-top: 18rpx; }
+button.room-tile { display: flex; flex-direction: column; gap: 16rpx; padding: 24rpx; background: white; color: var(--mp-ink); text-align: left; line-height: 1.4; border: 1rpx solid var(--mp-line); border-radius: 14rpx; overflow-wrap: anywhere; }
+.room-tile:active { background: #eaf3ff; }
+.room-tile .row { width: 100%; }
+.complete { color: #087a52; }
+.room-members { max-height: 58vh; margin-top: 18rpx; }
+.room-members .match { background: #f0f6ff; }
+.room-members .check-buttons button { flex: 1; }
+.room-members .row > text:first-child { white-space: normal; }
 .name { font-weight: 600; font-size: 30rpx; }
 .badge { color: #375978; font-size: 24rpx; white-space: nowrap; }
 .warn { color: #a54c06; }

@@ -1,6 +1,7 @@
 """注册（邀请码）与管理员控制台接口测试。"""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 
 from app.models.invite import InviteCode
 
@@ -37,6 +38,58 @@ def _register(client, username, role="student", code="ABCD1234", password="test1
             **_captcha_fields(client),
         },
     )
+
+
+def test_dorm_invite_registration_and_building_scope(client, auth, seed_users):
+    admin = auth("admin")
+    invites = "/api/admin/invite-codes"
+    created = client.post(invites, headers=admin, json={"role": "dorm_manager"})
+    assert created.status_code == 200, created.text
+    code = created.json()["code"]
+    assert _register(client, "13800000061", role="admin", code=code).status_code == 400
+    assert _register(client, "invalid", role="dorm_manager", code=code).status_code == 400
+    result = _register(client, "13800000061", role="dorm_manager", code=code)
+    assert result.status_code == 200, result.text
+    assert result.json()["role"] == "dorm_manager"
+    assert _register(client, "13800000062", role="dorm_manager", code=code).status_code == 400
+    rows = client.get(invites, params={"role": "dorm_manager"}, headers=admin).json()
+    assert [(row["code"], row["status"], row["used_count"]) for row in rows] == [(code, "used", 1)]
+
+    dorm = auth("13800000061")
+    assert client.post(invites, headers=dorm, json={"role": "dorm_manager"}).status_code == 403
+    base = "/api/dormitory"
+    buildings = {}
+    for name, student in (("东楼", "student1"), ("西楼", "student2")):
+        building = client.post(f"{base}/buildings", headers=admin, json={"name": name}).json()
+        buildings[name] = building["id"]
+        room = {"building_id": building["id"], "number": "101", "capacity": 2}
+        room_id = client.post(f"{base}/rooms", headers=admin, json=room).json()["id"]
+        move = {"room_id": room_id, "student_id": seed_users[student], "bed": 1}
+        assert client.post(f"{base}/moves", headers=admin, json=move).status_code == 200
+    before = client.get(f"{base}/overview", headers=dorm).json()
+    assert before["rooms"] == before["students"] == []
+    assignment = {"name": "西楼", "manager_id": result.json()["id"]}
+    url = f"{base}/buildings/{buildings['西楼']}"
+    assert client.put(url, headers=dorm, json=assignment).status_code == 403
+    assert client.put(url, headers=admin, json=assignment).status_code == 200
+    after = client.get(f"{base}/overview", headers=dorm).json()
+    assert [r["name"] for r in after["rooms"]] == ["西楼 101"]
+    assert [s["id"] for s in after["students"]] == [seed_users["student2"]]
+
+
+def test_dorm_invite_wechat_registration(client, auth):
+    admin = auth("admin")
+    invite = client.post("/api/admin/invite-codes", headers=admin, json={"role": "dorm_manager"}).json()
+    with patch("app.services.wx_service.jscode2session", new=AsyncMock(return_value=("dorm-openid", None))):
+        ticket = client.post("/api/auth/wx-login", json={"code": "test-code"}).json()["bind_ticket"]
+        response = client.post("/api/auth/wx-bind", json={
+            "bind_ticket": ticket, "username": "13800000063", "password": "test123456",
+            "role": "dorm_manager", "invite_code": invite["code"], "name": "宿管老师",
+        })
+        assert response.status_code == 200, response.text
+        login = client.post("/api/auth/wx-login", json={"code": "test-code"}).json()
+        assert login["user"]["role"] == "dorm_manager"
+        assert login["user"]["id"] == response.json()["user"]["id"]
 
 
 def test_register_student_with_valid_invite(client, db, seed_users):

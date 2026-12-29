@@ -14,13 +14,9 @@
       <div class="filter-bar">
         <el-radio-group v-model="role" @change="load">
           <el-radio-button value="">全部角色</el-radio-button>
-          <el-radio-button value="admin">管理员</el-radio-button>
-          <el-radio-button value="student">学号（历史）</el-radio-button>
-          <el-radio-button value="teacher">班主任</el-radio-button>
-          <el-radio-button value="subject_teacher">任课老师</el-radio-button>
-          <el-radio-button value="deyu_director">德育主任</el-radio-button>
-          <el-radio-button value="consultant">咨询老师</el-radio-button>
-          <el-radio-button value="parent">家长（历史）</el-radio-button>
+          <el-radio-button v-for="item in inviteRoleOptions" :key="item.value" :value="item.value">
+            {{ item.label }}
+          </el-radio-button>
         </el-radio-group>
       </div>
 
@@ -74,14 +70,11 @@
       <el-form label-width="80px">
         <el-form-item label="角色">
           <el-radio-group v-model="form.role">
-            <el-radio value="admin">管理员</el-radio>
-
-            <el-radio value="teacher">班主任</el-radio>
-            <el-radio value="subject_teacher">任课老师</el-radio>
-            <el-radio value="deyu_director">德育主任</el-radio>
-            <el-radio value="consultant">咨询老师</el-radio>
-
+            <el-radio v-for="item in inviteRoleOptions" :key="item.value" :value="item.value">
+              {{ item.label }}
+            </el-radio>
           </el-radio-group>
+          <span v-if="form.role === 'dorm_manager'" class="form-tip">注册后，请在宿舍管理中为宿管老师分配楼栋。</span>
         </el-form-item>
         <el-form-item label="有效期至">
           <el-date-picker
@@ -109,6 +102,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { listInviteCodes, createInviteCode, disableInviteCode } from '../../api/admin'
+import { inviteRoleOptions } from '../../utils/inviteRoles'
 
 const codes = ref([])
 const role = ref('')
@@ -117,7 +111,9 @@ const dialogVisible = ref(false)
 const form = reactive({ role: 'teacher', expires_at: null, max_uses: 1 })
 
 function roleLabel(r) {
-  return { admin: '管理员', teacher: '班主任', subject_teacher: '任课老师', deyu_director: '德育主任', consultant: '咨询老师', student: '学号（历史）', parent: '家长（历史）' }[r] || r
+  if (r === 'student') return '学号（历史）'
+  if (r === 'parent') return '家长（历史）'
+  return inviteRoleOptions.find(item => item.value === r)?.label || r
 }
 function statusLabel(s) {
   return { active: '可用', used: '已使用', disabled: '已停用' }[s] || s

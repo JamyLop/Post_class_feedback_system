@@ -27,7 +27,7 @@
           <text class="field-label">角色 <text class="required">*</text></text>
           <view class="role-selector">
             <view
-              v-for="r in roleOptions"
+              v-for="r in inviteRoleOptions"
               :key="r.value"
               class="role-option"
               :class="{ active: form.role === r.value }"
@@ -102,6 +102,7 @@
 import { onMounted, ref, reactive } from 'vue'
 import { useAuthStore } from '../../stores/auth'
 import { getCaptcha } from '../../api/auth'
+import { inviteRoleOptions } from '../../../../frontend/src/utils/inviteRoles.js'
 
 const auth = useAuthStore()
 const loading = ref(false)
@@ -139,14 +140,6 @@ function refreshCaptcha() {
 }
 
 onMounted(fetchCaptcha)
-
-const roleOptions = [
-  { label: '班主任', value: 'teacher' },
-  { label: '任课老师', value: 'subject_teacher' },
-  { label: '德育主任', value: 'deyu_director' },
-  { label: '咨询老师', value: 'consultant' },
-  { label: '管理员', value: 'admin' },
-]
 
 const subjectOptions = ['语文', '数学', '英语', '日语', '物理', '化学', '生物', '政治', '历史', '地理']
 
@@ -237,7 +230,7 @@ async function handleRegister() {
     await auth.register(payload)
     uni.showModal({
       title: '注册成功',
-      content: '账号已创建，是否立即登录？',
+      content: form.role === 'dorm_manager' ? '校长分配楼栋后即可查看住宿名单。是否立即登录？' : '账号已创建，是否立即登录？',
       confirmText: '去登录',
       cancelText: '返回',
       success(res) {
@@ -267,6 +260,8 @@ function openLegal(page) {
 
 <style scoped>
 @import "../../styles/auth.css";
+.role-selector { display: grid; grid-template-columns: repeat(3, 1fr); }
+.role-option { text-align: center; }
 .picker-display {
   display: flex;
   align-items: center;
