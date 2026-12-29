@@ -2,7 +2,10 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { homeForRole } from './roleHome'
 
+const dormitory = () => import('../dormitory/Workspace.vue')
 const routes = [
+  { path: '/dormitory', component: () => import('../layouts/TeacherLayout.vue'), meta: { roles: ['dorm_manager'] },
+    children: [{ path: '', component: dormitory }] },
   { path: '/console-login', component: () => import('../views/ConsoleLogin.vue') },
   { path: '/login', component: () => import('../views/Login.vue') },
   { path: '/register', component: () => import('../views/Register.vue') },
@@ -11,6 +14,7 @@ const routes = [
     component: () => import('../layouts/AdminLayout.vue'),
     meta: { roles: ['admin'] },
     children: [
+      { path: 'dormitory', component: dormitory },
       { path: '', redirect: '/admin/case-supervision' },
       { path: 'case-supervision', component: () => import('../views/admin/CaseSupervision.vue') },
       { path: 'cases/:id', component: () => import('../views/teacher/StudentCaseDetail.vue') },
@@ -33,6 +37,7 @@ const routes = [
     component: () => import('../layouts/DeyuLayout.vue'),
     meta: { roles: ['deyu_director'] },
     children: [
+      { path: 'dormitory', component: dormitory },
       { path: '', redirect: '/deyu/cases' },
       { path: 'cases', component: () => import('../views/deyu/DeyuCases.vue') },
       { path: 'monthly-reports', component: () => import('../views/deyu/MonthlyReports.vue') },
@@ -46,6 +51,7 @@ const routes = [
     component: () => import('../layouts/ParentLayout.vue'),
     meta: { roles: ['parent', 'student'] },
     children: [
+      { path: 'dormitory', component: dormitory },
       { path: '', redirect: '/parent/children' },
       { path: 'children', component: () => import('../views/parent/ChildrenCases.vue') },
       { path: 'children/:id', component: () => import('../views/teacher/StudentCaseDetail.vue') },
@@ -56,6 +62,7 @@ const routes = [
     component: () => import('../layouts/TeacherLayout.vue'),
     meta: { roles: ['admin', 'teacher', 'deyu_director'] },
     children: [
+      { path: 'teacher/dormitory', component: dormitory },
       { path: '', redirect: '/teacher/student-cases' },
       { path: 'teacher/student-cases', component: () => import('../views/teacher/StudentCases.vue') },
       { path: 'teacher/student-cases/:id', component: () => import('../views/teacher/StudentCaseDetail.vue') },
@@ -115,7 +122,7 @@ router.beforeEach((to) => {
   const role = auth.role
   if (to.meta.roles) {
     // 有 token 但角色数据陈旧/无效：登出并回登录页，避免守卫死循环白屏
-    if (!['admin', 'deyu_director', 'teacher', 'subject_teacher', 'student', 'parent', 'consultant'].includes(role)) {
+    if (!['admin', 'deyu_director', 'teacher', 'subject_teacher', 'student', 'parent', 'consultant', 'dorm_manager'].includes(role)) {
       auth.logout()
       return '/login'
     }

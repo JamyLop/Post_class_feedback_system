@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.pagination import MAX_LIMIT
 from app.models.class_ import Class, ClassStudent, ClassTeacher, StudentGuardian
+from app.models.dormitory import DormStay
 from app.models.student_case import (
     CASE_STATUSES,
     CASE_STATUS_ADJUSTED,
@@ -212,6 +213,11 @@ def _detail(db: Session, case: StudentCase, user: User, *, include_history: bool
             if student.name:
                 default_profile["student_name"] = student.name
         profile_out = default_profile
+    profile_out["dorm_managed"] = db.query(DormStay.id).filter_by(student_id=case.student_id).first() is not None
+    if profile_out["dorm_managed"] and student is not None:
+        profile_out["dorm_number"] = student.dorm_number
+        if user.role in (ROLE_SUBJECT_TEACHER, ROLE_CONSULTANT):
+            profile_out["dorm_number"] = ""
     review_query = db.query(CaseReview).filter_by(student_case_id=case.id)
     if user.role in (ROLE_PARENT, ROLE_STUDENT):
         # 学号和旧家长账号使用相同的只读、脱敏规则
@@ -743,6 +749,11 @@ def upsert_student_profile(
         db.add(profile)
     # 基本资料允许在执行期补录，但每次变更都进入总案审计日志。
     changes = body.model_dump()
+    # 和调寝按相同顺序锁定学籍。旧客户端保存其他资料时不可覆盖正式分床信息。
+    student = db.query(User).filter_by(id=case.student_id).with_for_update().one()
+    managed = db.query(DormStay.id).filter_by(student_id=case.student_id).first() is not None
+    if managed:
+        changes["dorm_number"] = student.dorm_number
     # 家长使用孩子学号登录；忽略旧客户端提交的联系方式，保留历史资料。
     for field in ("parent_name", "parent_phone", "parent_relationship"):
         changes.pop(field, None)
@@ -760,6 +771,7 @@ def upsert_student_profile(
     )
     db.commit()
     db.refresh(profile)
+    profile.dorm_managed = managed
     return profile
 
 

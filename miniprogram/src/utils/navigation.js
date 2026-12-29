@@ -1,10 +1,12 @@
 // 菜单仅表达已实现的入口；最终的数据与写操作权限仍由后端校验。
-export const ROLE_LABELS = { parent: '家长', student: '家长', teacher: '班主任', deyu_director: '德育主任', admin: '校长', consultant: '咨询老师', subject_teacher: '任课老师' }
+export const ROLE_LABELS = { dorm_manager: '宿管老师', parent: '家长', student: '家长', teacher: '班主任', deyu_director: '德育主任', admin: '校长', consultant: '咨询老师', subject_teacher: '任课老师' }
 export const ENTRIES = [
   { roles: ['teacher', 'deyu_director', 'admin'], title: '待办与进展', desc: '查看档案状态与待处理事项', route: '/subTeacher/todo/index', group: '档案工作' },
   { roles: ['teacher', 'deyu_director', 'admin', 'subject_teacher'], title: '学生档案', desc: '查阅学科方案、任务与过程记录', route: '/subTeacher/caseList/index', group: '档案工作' },
   { roles: ['deyu_director'], title: '方案审查', desc: '审查通过或退回班主任整改', route: '/subTeacher/deyuReview/index', group: '档案工作' },
   { roles: ['parent', 'student'], title: '孩子档案', desc: '查看已发布方案与成长记录', route: '/subParent/children/index', group: '成长档案' },
+  { roles: ['admin', 'teacher', 'deyu_director', 'dorm_manager'], title: '宿舍管理', desc: '住宿名单、查寝记录与待处理事项', route: '/subDorm/index', group: '学生管理' },
+  { roles: ['student', 'parent'], title: '住宿服务', desc: '查看已分配的宿舍和床位', route: '/subDorm/index', group: '成长档案' },
   { roles: ['consultant'], title: '关联学生', desc: '查阅所负责学生的学业档案', route: '/subConsultant/caseList/index', group: '成长档案' },
   { roles: ['consultant'], title: '新建学生', desc: '免班级快捷建学生，自动关联自己', route: '/subConsultant/quickStudent/index', group: '成长档案' },
   { roles: ['consultant'], title: '新建档案', desc: '为关联学生建档，未分班也可建', route: '/subConsultant/createCase/index', group: '成长档案' },

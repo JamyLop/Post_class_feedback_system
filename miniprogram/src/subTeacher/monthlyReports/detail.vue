@@ -10,6 +10,7 @@
       <text class="loading-text">加载中...</text>
     </view>
     <template v-else-if="report">
+      <DormReference v-if="['teacher','admin'].includes(auth.role)" :student="report.student_id" :month="report.month_label" />
       <!-- 状态信息 -->
       <view v-if="!isDeyu" class="card">
         <view class="status-row">
@@ -57,6 +58,7 @@
 </template>
 
 <script setup>
+import DormReference from '../DormReference.vue'
 import MonthlyReviewForm from '../../components/MonthlyReviewForm.vue'
 import { completeReview, reviewError } from '../../utils/monthlyReview'
 import WorkspaceLink from '../../components/WorkspaceLink.vue'

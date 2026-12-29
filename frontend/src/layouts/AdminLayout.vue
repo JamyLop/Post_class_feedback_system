@@ -32,6 +32,10 @@
             <el-icon><TrendCharts /></el-icon>
             <span>月考成绩</span>
           </el-menu-item>
+          <el-menu-item index="/admin/dormitory">
+            <el-icon><OfficeBuilding /></el-icon>
+            <span>宿舍管理</span>
+          </el-menu-item>
           <el-menu-item index="/admin/timetable">
             <el-icon><Calendar /></el-icon>
             <span>课表编排与听课</span>
@@ -93,7 +97,7 @@
 
 <script setup>
 import { provide, reactive } from 'vue'
-import { Calendar, Compass, DataBoard, Document, Files, Key, Link, TrendCharts, User, Clock } from '@element-plus/icons-vue'
+import { OfficeBuilding, Calendar, Compass, DataBoard, Document, Files, Key, Link, TrendCharts, User, Clock } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 

@@ -27,6 +27,7 @@
 
     <view class="card">
       <text class="card-title">{{ evaluationRole === 'head_teacher' ? '德育月度评定' : (evaluationRole === 'subject_teacher' || auth.role === 'subject_teacher' ? '学科月度评定' : '月度评定') }} <text class="required">*</text></text>
+      <DormReference v-if="auth.role==='teacher' && evaluationRole !== 'subject_teacher' && studentList[studentIndex] && monthLabel" :student="studentList[studentIndex].id" :month="monthLabel" />
       <text v-if="blocked" class="p">{{ blocked }}</text>
       <MonthlyReviewForm v-else v-model="content" :limit="evaluationRole === 'head_teacher' ? 2400 : 600" :disabled="submitting || loadingContent || loadFailed" />
       <button v-if="loadFailed" size="mini" @click="loadStudents">加载失败，点击重试</button>
@@ -41,6 +42,7 @@
 </template>
 
 <script setup>
+import DormReference from '../DormReference.vue'
 import { useAuthStore } from '../../stores/auth'
 import MonthlyReviewForm from '../../components/MonthlyReviewForm.vue'
 import { completeReview, reviewError } from '../../utils/monthlyReview'

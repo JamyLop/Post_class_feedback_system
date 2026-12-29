@@ -16,6 +16,10 @@
             <el-icon><Check /></el-icon>
             <span>方案审查</span>
           </el-menu-item>
+          <el-menu-item index="/deyu/dormitory">
+            <el-icon><OfficeBuilding /></el-icon>
+            <span>宿舍管理</span>
+          </el-menu-item>
           <el-menu-item index="/deyu/timetable">
             <el-icon><Calendar /></el-icon>
             <span>课表编排</span>
@@ -82,7 +86,7 @@
 </template>
 
 <script setup>
-import { Calendar, Check, DataAnalysis, Files, Notebook, School, TrendCharts } from '@element-plus/icons-vue'
+import { OfficeBuilding, Calendar, Check, DataAnalysis, Files, Notebook, School, TrendCharts } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 

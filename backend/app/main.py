@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
     admin,
+    dormitory,
     case_tasks,
     classes,
     class_transfers,
@@ -78,6 +79,7 @@ app.add_middleware(
 )
 
 # 挂载全部业务路由（统一 /api 前缀）
+app.include_router(dormitory.router, prefix=settings.api_prefix)
 app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(classes.router, prefix=settings.api_prefix)

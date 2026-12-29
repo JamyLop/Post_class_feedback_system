@@ -18,6 +18,7 @@
           <el-radio-button value="subject_teacher">任课老师</el-radio-button>
           <el-radio-button value="junior_supervisor">初中主管</el-radio-button>
           <el-radio-button value="senior_supervisor">高中主管</el-radio-button>
+          <el-radio-button value="dorm_manager">宿管老师</el-radio-button>
           <el-radio-button value="deyu_director">德育主任</el-radio-button>
           <el-radio-button value="consultant">咨询老师</el-radio-button>
           <el-radio-button value="parent">历史家长账号</el-radio-button>
@@ -65,7 +66,7 @@
             <template v-else>
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button
-              v-if="row.role === 'student' || row.role === 'teacher' || row.role === 'subject_teacher' || row.role === 'deyu_director' || row.role === 'consultant' || row.role === 'parent'"
+              v-if="row.role === 'student' || row.role === 'teacher' || row.role === 'subject_teacher' || row.role === 'dorm_manager' || row.role === 'deyu_director' || row.role === 'consultant' || row.role === 'parent'"
               link
               :type="row.status === 'active' ? 'warning' : 'success'"
               @click="toggleStatus(row)"
@@ -98,6 +99,7 @@
             <el-radio value="student">家长（学号登录）</el-radio>
             <el-radio value="teacher">班主任</el-radio>
             <el-radio value="subject_teacher">任课老师</el-radio>
+            <el-radio value="dorm_manager">宿管老师</el-radio>
             <el-radio value="deyu_director">德育主任</el-radio>
             <el-radio value="consultant">咨询老师</el-radio>
             <el-radio v-if="editing && form.role === 'parent'" value="parent">历史家长账号</el-radio>
@@ -169,7 +171,7 @@ const editing = ref(false)
 const form = reactive({ role: 'student', username: '', name: '', password: '', channel: '' })
 
 function roleLabel(r) {
-  return { admin: '校长', teacher: '班主任', subject_teacher: '任课老师', deyu_director: '德育主任', consultant: '咨询老师', student: '家长（学号登录）', parent: '家长' }[r] || r
+  return { dorm_manager: '宿管老师', admin: '校长', teacher: '班主任', subject_teacher: '任课老师', deyu_director: '德育主任', consultant: '咨询老师', student: '家长（学号登录）', parent: '家长' }[r] || r
 }
 
 async function load() {

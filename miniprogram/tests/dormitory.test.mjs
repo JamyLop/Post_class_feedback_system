@@ -1,0 +1,225 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { entriesForRole } from '../src/utils/navigation.js'
+import { workspace, watchReference } from '../../frontend/src/dormitory/workspace.js'
+
+test('宿管仅有宿舍入口，任课和咨询端无入口', () => {
+  assert.deepEqual(entriesForRole('dorm_manager').map(e => e.route), ['/subDorm/index'])
+  for (const role of ['consultant', 'subject_teacher']) {
+    assert.ok(!entriesForRole(role).some(e => e.route === '/subDorm/index'))
+  }
+})
+
+test('首页只有在寝和请假，直接写入并可无原因切换，不重复提交', async () => {
+  const day = '2026-12-26', requests = []
+  const data = { today: day, day, shift: 'morning', operate: true, request: true, rooms: [], records: [],
+    students: [{ id: 1, stay_id: 7, marks: {}, check_ids: {} }] }
+  const send = async (url, body) => { requests.push([url, body]); return { id: 23 } }
+  const vm = workspace({ get: async () => data, post: send, put: send }, () => {})
+  await vm.load()
+  const student = data.students[0]
+  assert.deepEqual(vm.visible[0].actions.map(a => a.name), ['在寝', '请假'])
+  assert.equal(vm.visible[0].quick, true)
+  await Promise.all([vm.check(student, 'on_leave'), vm.check(student, 'on_leave')])
+  assert.equal(vm.dialog, null)
+  assert.equal(vm.progressItems.find(g => g.name === '请假').count, 1)
+  await vm.check(student, 'on_leave')
+  await vm.check(student, 'present')
+  assert.deepEqual(requests, [
+    ['/dormitory/records', { stay_id: 7, day, kind: 'evening', status: 'on_leave' }],
+    ['/dormitory/checks/23', { previous: 'on_leave', status: 'present' }],
+  ])
+  assert.equal(vm.progressItems.find(g => g.name === '在寝').count, 1)
+  student.marks.evening = 'excused'
+  assert.deepEqual(vm.visible[0].actions, [])
+  await vm.check(student, 'present')
+  data.day = '2026-12-25'
+  assert.deepEqual(vm.visible[0].actions, [])
+  await vm.check(student, 'present')
+  assert.equal(requests.length, 2)
+  vm.select('manage')
+  assert.deepEqual(vm.visible[0].actions.map(a => a.name), ['纪律记录', '调寝', '退宿'])
+})
+
+test('点击查寝统计查看完整名单，按筛选范围展示晚查且不改变查寝记录', () => {
+  const vm = workspace()
+  const students = Array.from({length: 95}, (_, i) => ({
+    id: i+1, name: '演示' + (i+1), stay_id: i+1, room_id: i < 90 ? 1 : 2,
+    classes: '演示班', location: '演示楼 101 · 1床', marks: {morning: 'present'},
+  }))
+  vm.data = { day: '2026-12-28', today: '2026-12-28', rooms: [{id: 2, name: '演示楼 101'}],
+    students: [...students, { id: 96, name: '待分床', marks: {} }], records: [] }
+  assert.equal(vm.visible.length, 40)
+  assert.deepEqual(vm.progressItems.map(g => g.count), [95, 0, 0])
+  vm.detailStatus = 'unchecked'
+  assert.equal(vm.checkDetail.students.length, 95)
+  assert.deepEqual(vm.checkDetail.students[94], { id: 95, name: '演示95', classes: '演示班',
+    location: '演示楼 101 · 1床', evening: '未查' })
+  vm.detailStatus = 'on_leave'
+  assert.equal(vm.checkDetail.students.length, 0)
+  students[94].marks.evening = 'on_leave'
+  students[93].marks.evening = 'excused'
+  vm.room = 2
+  assert.deepEqual(vm.progressItems.map(g => g.count), [3, 0, 1, 1])
+  assert.deepEqual(vm.checkDetail.students.map(s => s.id), [95])
+  vm.search = '演示94'
+  assert.equal(vm.checkDetail.students.length, 0)
+  vm.detailStatus = 'excused'
+  assert.equal(vm.checkDetail.students[0].evening, '已准假')
+  students[93].marks.evening = 'present'
+  vm.detailStatus = 'present'
+  assert.equal(vm.checkDetail.students.length, 1)
+  vm.detailStatus = ''
+  assert.equal(vm.checkDetail, null)
+  assert.equal(vm.search, '演示94')
+  assert.equal(vm.room, 2)
+  vm.data.family = true
+  vm.detailStatus = 'present'
+  assert.equal(vm.checkDetail, null)
+  assert.deepEqual(vm.progressItems, [])
+})
+
+test('查寝弹窗独立按班级和宿舍筛选，区分同号房间并保留首页范围', () => {
+  const vm = workspace()
+  const students = [
+    ['甲班、乙班', 5, '南楼 101'], ['乙班', 6, '北楼 101'], ['', 5, '南楼 101'],
+    ['甲班', 5, '南楼 101'], ['丙班', 7, '北楼 102'],
+  ].map(([classes, room_id, room], i) => ({
+    id: i+1, name: '学生' + i, stay_id: i+1, classes, room_id,
+    location: room + ' · ' + (i+1) + '床', marks: i === 3 ? { evening: 'present' } : {},
+  }))
+  // 班主任没有楼栋目录，筛选项只取当前可见的住宿学生。
+  vm.data = { day: '2026-12-28', rooms: [], records: [], students }
+  vm.search = '101'
+  vm.showDetail('unchecked')
+  const ids = () => vm.checkDetail.students.map(s => s.id)
+  assert.deepEqual(ids(), [1, 2, 3])
+  assert.deepEqual(vm.checkDetail.rooms.map(r => r.name).sort(), ['北楼 101', '南楼 101'])
+  assert.deepEqual(vm.checkDetail.classes.map(c => c.name).sort(), ['乙班', '未填班级', '甲班'])
+  vm.detailClass = '乙班'
+  assert.deepEqual(ids(), [1, 2])
+  vm.detailRoom = 5
+  assert.deepEqual(ids(), [1])
+  assert.equal(vm.checkDetail.title, '未查名单（1 / 3 人）')
+  vm.detailClass = '未填班级'
+  assert.deepEqual(ids(), [3])
+  vm.detailRoom = 6
+  assert.deepEqual(ids(), [])
+  assert.equal(vm.checkDetail.rooms.length, 2)
+  assert.equal(vm.progressItems[0].count, 3)
+  vm.resetDetailFilters()
+  assert.deepEqual(ids(), [1, 2, 3])
+  vm.detailRoom = 5
+  assert.deepEqual(ids(), [1, 3])
+  vm.showDetail()
+  assert.equal(vm.search, '101')
+  vm.showDetail('present')
+  assert.equal(vm.checkDetail.filtered, false)
+  assert.deepEqual(ids(), [4])
+})
+
+test('两端共用的其余正常只提交本寝室晚查未查且未请假的入住编号', async () => {
+  const day = '2026-12-26'
+  const data = { operate: true, request: true, rooms: [{ id: 2, name: 'A 101' }], day, today: day, records: [],
+    students: [{ room_id: 2, stay_id: 1, marks: { evening: 'excused' } },
+      { room_id: 2, stay_id: 2, marks: { evening: 'late' } },
+      { room_id: 2, stay_id: 3, marks: { morning: 'absent' } },
+      { room_id: 3, stay_id: 4, marks: {} }] }
+  let sent
+  const vm = workspace({ get: async () => data, post: async (path, body) => { sent = { path, body }; return { count: 1 } } }, () => {})
+  await vm.load()
+  vm.select('manage')
+  assert.equal(vm.remaining.length, 0)
+  vm.room = 2
+  assert.equal(vm.remaining.length, 1)
+  vm.open('batch')
+  await vm.save()
+  assert.deepEqual(sent, { path: '/dormitory/room-checks', body: { room_id: 2, kind: 'evening', day, stay_ids: [3] } })
+  vm.search = '张'
+  assert.equal(vm.remaining.length, 0)
+})
+
+test('学号端没有宿管操作，历史家长只查看本人孩子床位', () => {
+  const vm = workspace()
+  vm.data = { family: true, students: [{ id: 1, stay_id: 10 }], rooms: [], records: [] }
+  assert.deepEqual(vm.visible[0].actions, [])
+  vm.data.request = true
+  assert.deepEqual(vm.visible[0].actions.map(a => a.id), ['leave'])
+})
+
+test('月评切换学生后不会显示上一个学生的延迟响应', async () => {
+  let callback, dispose, resolveFirst
+  const summary = {}
+  watchReference({}, (_, fn) => { callback = fn }, summary, ({ student_id }) =>
+    student_id === 1 ? new Promise(resolve => { resolveFirst = resolve }) :
+      { students: [{ stay_id: 3, location: '302', stats: { late: 2 } }], day: '2026-11-01' })
+  const first = callback([1, '2026-11'], null, fn => { dispose = fn })
+  dispose()
+  await callback([2, '2026-11'], null, () => {})
+  resolveFirst({ students: [], day: '2026-11-01' })
+  await first
+  assert.match(summary.value, /302.*2026-11.*迟归 2/)
+})
+
+test('就寝历史按学校日期取近7、30、90天和自定义区间，保留筛选并隔离家庭端', async () => {
+  const requests = [], messages = []
+  const vm = workspace({ get: async (path, params) => {
+    requests.push([path, params])
+    return { rows: [{ day: params.end, status: 'absent' }, { day: params.start, status: 'unchecked' }] }
+  } }, message => messages.push(message))
+  const student = { id: 7, name: '演示', stay_id: 42, marks: {}, classes: '一班', room_id: 5 }
+  vm.data = { today: '2024-03-01', day: '2024-02-20', rooms: [], records: [], students: [student],
+    history: [{ id: 42, student_id: 7, name: '演示', start: '2023-11-01' }] }
+  vm.search = '演示'
+  vm.showDetail('unchecked')
+  vm.detailClass = '一班'
+  assert.equal(vm.visible[0].canViewNight, true)
+  await vm.showNight(vm.checkDetail.students[0])
+  assert.deepEqual(vm.night.totals, ['缺寝 1', '未查 1'])
+  assert.equal(vm.night.rows[0].warn, true)
+  await vm.recentNights(30)
+  await vm.recentNights(90)
+  assert.deepEqual(requests.map(([, p]) => p.start), ['2024-02-24', '2024-02-01', '2023-12-03'])
+  await vm.changeNightDate('start', '2024-02-01')
+  await vm.changeNightDate('end', '2024-02-09')
+  assert.deepEqual(requests.at(-1), ['/dormitory/students/7/night-history', { start: '2024-02-01', end: '2024-02-09' }])
+  await vm.loadNights('2024-02-20', '2024-02-09')
+  await vm.loadNights('2022-01-01', '2024-02-09')
+  assert.equal(messages.length, 2)
+  vm.showNight()
+  assert.equal(vm.detailClass, '一班')
+  assert.equal(vm.search, '演示')
+  vm.select('history')
+  await vm.showNight(vm.visible[0].row)
+  assert.equal(requests.at(-1)[0], '/dormitory/students/7/night-history')
+  vm.showNight()
+  vm.select('residents')
+  vm.data.family = true
+  assert.equal(vm.visible[0].canViewNight, false)
+  await vm.showNight(student)
+  assert.equal(vm.night, null)
+  assert.equal(requests.length, 6)
+})
+
+test('快速切换时间范围或学生后丢弃旧响应', async () => {
+  const pending = []
+  const vm = workspace({ get: () => new Promise(resolve => pending.push(resolve)) })
+  vm.data = { today: '2026-12-29' }
+  const first = vm.showNight({ id: 1 })
+  const second = vm.recentNights(90)
+  pending[1]({ rows: [{ status: 'present' }] })
+  await second
+  pending[0]({ rows: [] })
+  await first
+  assert.equal(vm.night.rows[0].label, '在寝')
+  const old = vm.recentNights(7)
+  vm.showNight()
+  const next = vm.showNight({ id: 2 })
+  pending[2]({ rows: [{ status: 'late' }] })
+  await old
+  assert.deepEqual(vm.night.rows, [])
+  pending[3]({ rows: [] })
+  await next
+  assert.equal(vm.night.id, 2)
+  assert.equal(vm.night.busy, false)
+})

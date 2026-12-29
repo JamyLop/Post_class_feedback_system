@@ -1,4 +1,5 @@
 from app.core.database import Base  # noqa: F401
+from app.models.dormitory import DormBuilding, DormRoom, DormStay, DormRecord  # noqa: F401
 from app.models.user import User  # noqa: F401
 from app.models.family_access import FamilyAccessLog  # noqa: F401
 from app.models.class_ import Class, ClassStudent, ClassTeacher, StudentGuardian, StudentConsultant  # noqa: F401

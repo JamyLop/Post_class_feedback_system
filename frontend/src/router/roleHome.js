@@ -1,4 +1,5 @@
 export const ROLE_HOMES = {
+  dorm_manager: '/dormitory',
   admin: '/admin/case-supervision',
   deyu_director: '/deyu/cases',
   teacher: '/teacher/student-cases',

@@ -31,7 +31,7 @@ from app.models.user import (
     ROLE_STUDENT,
     ROLE_SUBJECT_TEACHER,
     ROLE_TEACHER,
-    ROLES,
+    ROLES, ROLE_DORM,
     User,
 )
 
@@ -154,7 +154,7 @@ def create_invite_code(
     admin: User = Depends(_admin_only),
 ):
     """创建邀请码：支持管理员、班主任、德育主任、咨询老师、任课老师、学生和家长。"""
-    if body.role not in ROLES:
+    if body.role not in ROLES or body.role == ROLE_DORM:
         raise HTTPException(status_code=400, detail="邀请码角色必须是 admin、teacher、deyu_director、consultant、subject_teacher、student 或 parent")
     code = _generate_code()
     # 保证生成的邀请码在库中唯一

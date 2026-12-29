@@ -14,6 +14,7 @@
       </router-link>
 
       <div class="account">
+        <router-link to="/parent/dormitory">住宿服务</router-link>
         <div class="identity">
           <span class="identity-name">{{ auth.user?.name || '家长' }}</span>
           <span class="identity-role">家长</span>

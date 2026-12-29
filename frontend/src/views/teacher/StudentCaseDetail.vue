@@ -104,6 +104,7 @@
                   <div class="profile-wide"><dt>生源地学校</dt><dd>{{ profileValue('source_school') }}</dd></div>
                   <div><dt>宿舍号</dt><dd>{{ profileValue('dorm_number') }}</dd></div>
                 </dl>
+                <DormReference v-if="['admin','deyu_director','teacher'].includes(auth.role)" :student="detail.student_id" />
                 <div class="merged-parent-divider is-entrance"><span>入学成绩</span><small>总分与各科均为选填，留空表示未录入</small></div>
                 <dl class="profile-grid entrance-grid">
                   <div><dt>总分</dt><dd>{{ entranceScoreDisplay('entrance_total_score') }}</dd></div>
@@ -162,7 +163,7 @@
                     </el-select>
                   </el-form-item>
                   <el-form-item label="生源地学校" class="profile-form-wide"><el-input v-model="profileForm.source_school" maxlength="128" placeholder="填写学生原就读学校" /></el-form-item>
-                  <el-form-item label="宿舍号"><el-input v-model="profileForm.dorm_number" maxlength="32" placeholder="例如：3号楼205" /></el-form-item>
+                  <el-form-item label="宿舍号"><el-input :disabled="detail.student_profile?.dorm_managed" v-model="profileForm.dorm_number" maxlength="32" placeholder="例如：3号楼205" /></el-form-item>
                 </div>
                 <div class="merged-parent-divider is-form is-entrance"><span>入学成绩</span><small>总分与各科均为选填，留空表示未录入</small></div>
                 <div class="profile-form-grid entrance-form-grid">
@@ -659,6 +660,7 @@
 </template>
 
 <script setup>
+import DormReference from '../../dormitory/Reference.vue'
 import AdminCaseStatus from '../../components/AdminCaseStatus.vue'
 import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'

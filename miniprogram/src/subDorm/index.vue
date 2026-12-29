@@ -1,0 +1,240 @@
+<template>
+  <view class="page">
+    <WorkspaceLink />
+    <LoadState :loading="vm.busy && !d" :error="vm.error ? '请检查网络后重试' : ''" @retry="vm.load()" />
+    <template v-if="d">
+      <view class="heading">
+        <text class="title">{{ d.family ? '住宿服务' : '宿舍管理' }}</text>
+        <picker v-if="!d.family" mode="date" :value="d.day" @change="vm.load($event.detail.value)">
+          <text class="blue">{{ d.day }} ▾</text>
+        </picker>
+      </view>
+      <text v-if="d.family && d.request" class="note">住宿请假仅用于查寝登记，课程请假仍按原流程办理。</text>
+      <scroll-view scroll-x class="tabs" :show-scrollbar="false">
+        <text v-for="t in vm.tabs" :key="t.id" class="tab" :class="{active:vm.tab===t.id}" @click="vm.select(t.id)">{{ t.name }}</text>
+      </scroll-view>
+      <view v-if="vm.tab !== 'rooms' && !d.family" class="filters">
+        <input v-model="vm.search" placeholder="姓名、班级或宿舍" class="search" />
+        <picker v-if="d.rooms.length && vm.tab !== 'directory'" :range="vm.roomOptions" range-key="name" @change="vm.room = vm.roomOptions[$event.detail.value].id">
+          <text class="blue">{{ vm.roomTitle }} ▾</text>
+        </picker>
+      </view>
+      <view v-if="(vm.tab==='residents' || vm.tab==='manage') && !d.family">
+        <view class="summary-links">
+          <text class="name">晚查</text>
+          <button v-for="group in vm.progressItems" :key="group.id" @click="vm.showDetail(group.id)">
+            {{ group.name }} {{ group.count }} ›
+          </button>
+        </view>
+        <button v-if="vm.remaining.length" @click="vm.open('batch')">本寝其余正常（{{ vm.remaining.length }} 人）</button>
+      </view>
+      <text v-if="vm.tab==='records'" class="note">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</text>
+      <text v-if="vm.tab==='residents' && !d.family && d.day!==d.today" class="note">当前名单仅显示所选日期的查寝结果，往期入住请看入住历史。</text>
+      <view v-if="vm.tab === 'rooms' && d.setup" class="card">
+        <view class="actions">
+          <button @click="vm.open('building')">新增楼栋</button>
+          <button :disabled="!d.buildings.length" @click="vm.open('room')">新增房间</button>
+        </view>
+        <view class="heading" v-for="b in vm.buildings" :key="b.id">
+          <text>{{ b.name }} · {{ b.manager }}</text><text class="blue" @click="vm.open('manager',b)">分配宿管</text>
+        </view>
+      </view>
+      <view v-for="item in vm.visible" :key="item.row.id" class="card">
+        <view class="row">
+          <text class="name">{{ item.title }}</text>
+          <text class="badge" v-if="item.badge && !item.quick" :class="{warn:item.warn}">{{ item.badge }}</text>
+        </view>
+        <view class="row">
+          <text class="note">{{ item.subtitle }}</text>
+          <button v-if="item.canViewNight" class="night-link" @click="vm.showNight(item.row)">就寝历史 ›</button>
+        </view>
+        <text v-if="item.detail" class="detail">{{ item.detail }}</text>
+        <view v-if="item.quick" class="actions check-buttons">
+          <button v-for="a in item.actions" :key="a.id" :class="{leave:a.id==='on_leave',marked:item.row.marks.evening===a.id, saving:vm.checking[item.row.stay_id]===a.id}"
+            :loading="vm.checking[item.row.stay_id]===a.id" :disabled="!!vm.checking[item.row.stay_id]"
+            @click="vm.check(item.row,a.id)">{{ item.row.marks.evening===a.id ? '✓ ' : '' }}{{ a.name }}</button>
+        </view>
+        <view v-else-if="item.actions.length" class="actions">
+          <button v-for="a in item.actions" :key="a.id" :class="{danger:a.id==='checkout'}"
+            @click="vm.open(a.id, item.row)">{{ a.name }}</button>
+        </view>
+      </view>
+      <view v-if="!vm.rows.length" class="empty">
+        <text>{{ vm.tab === 'residents' ? '暂无符合条件的住宿学生' : '暂无记录' }}</text>
+        <button v-if="d.setup && vm.tab==='residents'" @click="vm.select(d.rooms.length ? 'directory' : 'rooms')">{{ d.rooms.length ? '为学生分床' : '设置楼栋房间' }}</button>
+      </view>
+      <button v-if="vm.rows.length > vm.limit" @click="vm.limit+=40">显示更多</button>
+    </template>
+    <view v-if="detail" class="mask" @click="vm.showDetail()">
+      <view class="panel roster" @click.stop>
+        <view class="row">
+          <text class="title">{{ detail.title }}</text>
+          <button @click="vm.showDetail()">关闭</button>
+        </view>
+        <text class="note">{{ detail.context }}</text>
+        <view v-if="detail.total" class="roster-filters">
+          <picker v-for="f in rosterFilters" :key="f.key" :range="f.options" range-key="name" :value="f.index"
+            @change="vm[f.key]=f.options[$event.detail.value].id">
+            <view class="roster-choice"><text>{{ f.options[f.index].name }}</text> ▾</view>
+          </picker>
+          <button :disabled="!detail.filtered" @click="vm.resetDetailFilters()">重置</button>
+        </view>
+        <scroll-view v-if="detail.students.length" :key="detail.filterKey" scroll-y class="roster-list">
+          <view v-for="s in detail.students" :key="s.id" class="roster-row">
+            <view class="row">
+              <text class="name">{{ s.name }}</text>
+              <text>{{ s.classes }}</text>
+            </view>
+            <text class="note">{{ s.location }}</text>
+            <view class="row">
+              <text class="blue">晚查 · {{ s.evening }}</text>
+              <button class="night-link" @click="vm.showNight(s)">就寝历史 ›</button>
+            </view>
+          </view>
+        </scroll-view>
+        <view v-else class="empty">{{ detail.filtered ? '没有符合筛选条件的学生' : '当前范围内暂无符合该状态的学生' }}</view>
+      </view>
+    </view>
+    <view v-if="night" class="mask night-mask" @click="vm.showNight()">
+      <view class="panel roster" @click.stop>
+        <view class="row">
+          <text class="title">{{ night.name }} · 就寝历史</text>
+          <button @click="vm.showNight()">关闭</button>
+        </view>
+        <view class="summary-links">
+          <button v-for="r in vm.nightRanges" :key="r.id" :class="{primary:night.days===r.id}"
+            @click="vm.recentNights(r.id)">{{ r.name }}</button>
+        </view>
+        <view class="row night-dates">
+          <picker mode="date" :value="night.start" :end="d.today" @change="vm.changeNightDate('start',$event.detail.value)">
+            <view class="roster-choice">{{ night.start }} ▾</view>
+          </picker>
+          <text>至</text>
+          <picker mode="date" :value="night.end" :end="d.today" @change="vm.changeNightDate('end',$event.detail.value)">
+            <view class="roster-choice">{{ night.end }} ▾</view>
+          </picker>
+        </view>
+        <view v-if="night.busy" class="empty">正在加载晚查记录…</view>
+        <button v-else-if="night.error" @click="vm.loadNights(night.start,night.end,night.days)">加载失败，点击重试</button>
+        <template v-else-if="night.rows.length">
+          <view class="note night-totals"><text v-for="total in night.totals" :key="total">{{ total }}</text></view>
+          <view class="night-line note"><text>日期</text><text>当晚宿舍 / 床号</text><text>晚查</text></view>
+          <scroll-view scroll-y class="night-list">
+            <view v-for="r in night.rows" :key="r.index" class="night-line roster-row">
+              <text>{{ r.day }}</text><text>{{ r.location }}</text>
+              <text :class="{warn:r.warn, muted:r.status==='unchecked'}">{{ r.label }}</text>
+            </view>
+          </scroll-view>
+        </template>
+        <view v-else class="empty">所选日期内暂无住宿记录</view>
+      </view>
+    </view>
+    <view v-if="vm.dialog" class="mask" @click="cancel">
+      <view class="panel" @click.stop>
+        <text class="title">{{ vm.dialog.title }}</text>
+        <text class="note">{{ vm.dialog.context }}</text>
+        <text class="note" v-if="vm.dialog.action==='checkout'">退宿将释放床位，清空档案宿舍号并撤销未到期住宿假条。</text>
+        <view v-for="f in fields" :key="f.key" class="field">
+          <text>{{ f.label }}{{ f.optional ? '（选填）' : '' }}</text>
+          <picker v-if="f.type==='select'" :range="f.options" range-key="name" :value="f.index" @change="vm.set(f.key, f.options[$event.detail.value].id)">
+            <view class="control">{{ f.text }} ▾</view>
+          </picker>
+          <picker v-else-if="f.type==='date'" mode="date" :value="vm.form[f.key]" @change="vm.set(f.key,$event.detail.value)">
+            <view class="control">{{ vm.form[f.key] }} ▾</view>
+          </picker>
+          <textarea v-else-if="f.type==='textarea'" class="control" :maxlength="300" :value="vm.form[f.key]" @input="vm.set(f.key,$event.detail.value)" />
+          <input v-else :type="f.type" class="control" :value="vm.form[f.key]" @input="vm.set(f.key,$event.detail.value)" />
+        </view>
+        <view class="actions">
+          <button @click="cancel">取消</button>
+          <button class="primary" :loading="vm.saving" @click="vm.save()">确认{{ vm.dialog.title }}</button>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+<script setup>
+import { computed, reactive } from 'vue'
+import { onPullDownRefresh, onShow } from '@dcloudio/uni-app'
+import WorkspaceLink from '../components/WorkspaceLink.vue'
+import LoadState from '../components/LoadState.vue'
+import http from '../utils/request'
+import { workspace } from '../../../frontend/src/dormitory/workspace.js'
+
+const vm = reactive(workspace(http, title => uni.showToast({ title, icon: 'none' })))
+const d = computed(() => vm.data)
+const night = computed(() => vm.night)
+const detail = computed(() => vm.checkDetail)
+const rosterFilters = computed(() => {
+  if (!detail.value) return []
+  return [
+    { key: 'detailClass', options: [{ id: '', name: '全部班级' }, ...detail.value.classes] },
+    { key: 'detailRoom', options: [{ id: null, name: '全部宿舍' }, ...detail.value.rooms] },
+  ].map(f => ({ ...f, index: Math.max(0, f.options.findIndex(o => o.id === vm[f.key])) }))
+})
+const fields = computed(() => vm.fields.map(f => {
+  const index = f.options.findIndex(o => o.id === vm.form[f.key])
+  return { ...f, index: Math.max(index, 0), text: f.options[index]?.name || (f.optional ? '暂不分配' : '请选择') }
+}))
+function cancel() { if (!vm.saving) vm.dialog = null }
+onShow(() => { if (!vm.dialog) vm.load(d.value?.day) })
+onPullDownRefresh(async () => { await vm.load(d.value?.day); uni.stopPullDownRefresh() })
+</script>
+<style scoped>
+.page { padding: 24rpx 30rpx 80rpx; color: var(--mp-ink); font-size: 27rpx; }
+.row,.heading,.filters,.actions { display: flex; align-items: center; gap: 16rpx; }
+.row,.heading { justify-content: space-between; }
+.heading { margin: 28rpx 0; }
+.title { font-size: 40rpx; font-weight: 650; }
+.blue,.active { color: var(--mp-primary); }
+.tabs { white-space: nowrap; margin-bottom: 24rpx; border-bottom: 1rpx solid var(--mp-line); }
+.tab { display: inline-block; padding: 22rpx 0; margin-right: 34rpx; }
+.active { font-weight: 600; border-bottom: 5rpx solid var(--mp-primary); }
+.filters { margin: 20rpx 0; }
+.search { background: white; border-radius: 12rpx; padding: 16rpx 20rpx; flex: 1; min-width: 100rpx; }
+.card { background: white; border-radius: 18rpx; padding: 26rpx; margin: 18rpx 0; overflow-wrap: anywhere; }
+.name { font-weight: 600; font-size: 30rpx; }
+.badge { color: #375978; font-size: 24rpx; white-space: nowrap; }
+.warn { color: #a54c06; }
+.note,.detail { display: block; margin-top: 12rpx; line-height: 1.6; color: var(--mp-muted); font-size: 25rpx; }
+.detail { color: var(--mp-body); }
+.actions { flex-wrap: wrap; margin-top: 24rpx; }
+button { color: var(--mp-primary); background: #eff5ff; padding: 0 22rpx; font-size: 26rpx; line-height: 72rpx; margin: 0; }
+button::after { border: none; }
+.check-buttons button { flex: 1; font-weight: 600; line-height: 84rpx; }
+.check-buttons .leave { background: #fff3df; color: #904805; }
+.check-buttons button:active, .check-buttons .saving { background: #d2e6ff; opacity: 1; }
+.check-buttons .leave:active, .check-buttons .leave.saving { background: #ffe2b4; }
+.check-buttons button.marked { background: #087a52; color: white; }
+.check-buttons .leave.marked { background: #aa5706; }
+.primary { background: var(--mp-primary); color: white; }
+.danger { color: #b53838; background: #fff4f4; }
+.empty { text-align: center; padding: 80rpx 20rpx; color: var(--mp-muted); }
+.mask { position: fixed; inset: 0; background: rgba(12,28,56,.4); z-index: 20; display: flex; align-items: flex-end; }
+.panel { background: white; width: 100%; padding: 36rpx 32rpx calc(36rpx + env(safe-area-inset-bottom)); border-radius: 30rpx 30rpx 0 0; max-height: 80vh; overflow: auto; }
+.field { margin: 28rpx 0; }
+.control { display: block; width: 100%; box-sizing: border-box; margin-top: 12rpx; background: #f4f7fb; border-radius: 12rpx; padding: 20rpx; height: auto; min-height: 88rpx; }
+textarea.control { height: 160rpx; }
+.panel button { flex: 1; }
+.summary-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8rpx; margin: 16rpx 0; }
+.summary-links button { flex: 1; padding: 0 12rpx; line-height: 80rpx; white-space: nowrap; font-weight: 600; }
+.roster { box-sizing: border-box; overflow-wrap: anywhere; }
+.roster button { flex: none; }
+.roster .title { font-size: 34rpx; }
+.roster-filters { display: flex; align-items: center; gap: 12rpx; margin-top: 20rpx; }
+.roster-filters picker { flex: 1; min-width: 0; }
+.roster-filters picker:nth-child(2) { flex: 1.4; }
+.roster-choice { display: flex; justify-content: space-between; background: #f4f7fb; border-radius: 12rpx; padding: 0 16rpx; line-height: 72rpx; }
+.roster-choice text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.roster-list { max-height: 48vh; margin-top: 20rpx; }
+.roster-row { padding: 22rpx 0; border-top: 1rpx solid var(--mp-line); }
+button.night-link { flex: none; padding: 0 4rpx 0 16rpx; background: transparent; line-height: 68rpx; }
+.night-mask { z-index: 21; }
+.night-mask .summary-links button, .night-dates picker { flex: 1; }
+.night-dates { gap: 8rpx; }
+.night-totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8rpx; }
+.night-list { max-height: 38vh; }
+.night-line { display: grid; grid-template-columns: 164rpx 1fr 92rpx; gap: 12rpx; font-size: 25rpx; }
+.night-line text:last-child { text-align: right; }
+.muted { color: var(--mp-muted); }
+</style>

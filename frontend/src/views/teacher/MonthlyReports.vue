@@ -59,6 +59,7 @@
         <el-form-item label="班级"><el-select v-model="genForm.class_id" style="width: 100%" @change="onGenClassChange"><el-option v-for="c in classes" :key="c.id" :label="c.name" :value="c.id" /></el-select></el-form-item>
         <el-form-item label="学生"><el-select v-model="genForm.student_id" filterable style="width: 100%"><el-option v-for="s in genStudents" :key="s.id" :label="`${s.name}（${s.username}）`" :value="s.id" /></el-select></el-form-item>
         <el-form-item label="评定月份">{{ genForm.month_label }}（上月）</el-form-item>
+        <DormReference v-if="auth.role==='teacher' && genForm.student_id" :student="genForm.student_id" :month="genForm.month_label" />
         <el-alert v-if="blocked" :title="blocked" type="info" :closable="false" />
         <MonthlyReviewForm v-else v-model="genForm.final_content" />
       </el-form>
@@ -75,6 +76,7 @@
         <el-alert v-if="current.error_message" type="error" :title="current.error_message" :closable="false" style="margin: 12px 0" />
         <div class="report-sections" >
           <div class="ai-label" style="margin-top: 14px">德育月度评定（班主任填写）</div>
+          <DormReference v-if="['teacher','admin'].includes(auth.role)" :student="current.student_id" :month="current.month_label" />
           <MonthlyReviewForm v-model="editContent" :disabled="!current.can_manage" />
           <div class="ai-label" style="margin-top: 14px">学科月度评定（对应老师填写）</div>
           <MonthlyReportEvaluations v-if="current" :report="current" @saved="updated => { current = updated; editContent = updated.final_content || editContent }" />
@@ -90,6 +92,7 @@
 </template>
 
 <script setup>
+import DormReference from '../../dormitory/Reference.vue'
 import MonthlyWritingStatus from '../../components/MonthlyWritingStatus.vue'
 import { useAuthStore } from '../../stores/auth'
 import { computed, ref, onMounted } from 'vue'

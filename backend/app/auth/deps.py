@@ -3,13 +3,13 @@
 from typing import List
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Request, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import decode_access_token
-from app.models.user import User
+from app.models.user import ROLE_DORM, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -21,6 +21,7 @@ UNAUTHORIZED = HTTPException(
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
@@ -37,6 +38,11 @@ def get_current_user(
     user = db.get(User, int(user_id))
     if user is None or user.status != "active":
         raise UNAUTHORIZED
+    # 旧接口中有只要求登录的读操作，宿管身份仅开放自身账号与住宿模块。
+    if user.role == ROLE_DORM and request.scope['endpoint'].__module__ not in (
+        'app.auth.router', 'app.api.dormitory',
+    ):
+        raise HTTPException(403, '无权限访问')
     return user
 
 

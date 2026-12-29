@@ -188,6 +188,7 @@ const selectedRole = ref('student')
 const roleOptions = [
   { value: 'admin', label: '管理员' },
   { value: 'teacher', label: '班主任' },
+  { value: 'dorm_manager', label: '宿管老师' },
   { value: 'deyu_director', label: '德育主任' },
   { value: 'consultant', label: '咨询老师' },
   { value: 'subject_teacher', label: '任课老师' },
@@ -337,7 +338,7 @@ const creatingInvite = ref(false)
 const newInviteRole = ref('teacher')
 const newInviteMaxUses = ref(1)
 const newInviteExpireDate = ref('')
-const inviteRoleOptions = roleOptions.filter(r => !['student', 'parent', 'junior_supervisor', 'senior_supervisor'].includes(r.value))
+const inviteRoleOptions = roleOptions.filter(r => !['dorm_manager', 'student', 'parent', 'junior_supervisor', 'senior_supervisor'].includes(r.value))
 const inviteRoleLabel = computed(() => inviteRoleOptions.find(r => r.value === newInviteRole.value)?.label || '')
 function incMaxUses() { if (newInviteMaxUses.value < 10000) newInviteMaxUses.value += 1 }
 function decMaxUses() { if (newInviteMaxUses.value > 1) newInviteMaxUses.value -= 1 }

@@ -1,0 +1,358 @@
+// 两端共享工作台状态与表单。传入各端已有的请求封装，避免共用运行时或复制鉴权。
+export const labels = {
+  evening: '晚查', unchecked: '未查', present: '在寝', on_leave: '请假', absent: '缺寝', late: '迟归', excused: '已准假',
+  pending: '待处理', approved: '已批准', rejected: '已驳回', cancelled: '已撤销',
+  done: '已处理', leave: '住宿请假', discipline: '纪律记录', hygiene: '卫生检查',
+  passed: '合格', failed: '待整改', building: '新增楼栋', manager: '分配宿管', room: '新增房间',
+  move: '分配床位', checkout: '退宿', residents: '住宿名单', manage: '住宿管理', records: '事项记录', history: '入住历史',
+  correct: '更正查寝', batch: '其余正常', rooms: '楼栋房间', directory: '待分床', todo: '待处理',
+}
+const verbs = { approved: '批准', rejected: '驳回', done: '完成跟进', cancelled: '撤销申请' }
+export function reference(s) {
+  const stats = s?.stats || {}
+  return ['absent', 'late', 'discipline'].map(k => labels[k] + ' ' + (stats[k] || 0)).join('  ·  ')
+}
+const option = (id, name) => ({ id, name })
+const choices = keys => keys.map(k => option(k, labels[k]))
+export function workspace(api, notify) {
+  let revision = 0, nightRevision = 0
+  const results = ['present', 'on_leave']
+  return {
+    data: null, busy: false, saving: false, error: false, tab: 'residents', search: '', room: 0,
+    checking: {}, detailStatus: '', dialog: null, fields: [], form: {}, limit: 40,
+    detailClass: '', detailRoom: null,
+    night: null,
+    nightRanges: [option(7, '近一周'), option(30, '近一个月'), option(90, '近三个月')],
+    showNight(student) {
+      if (!student) {
+        nightRevision++
+        this.night = null
+        return
+      }
+      if (!this.data || this.data.family) return
+      this.night = { id: student.student_id ?? student.id, name: student.name, rows: [] }
+      return this.recentNights(7)
+    },
+    recentNights(days) {
+      const end = this.data.today
+      const date = new Date(end + 'T00:00:00Z')
+      date.setUTCDate(date.getUTCDate() - days + 1)
+      return this.loadNights(date.toISOString().slice(0, 10), end, days)
+    },
+    changeNightDate(field, value) {
+      if (!value || !this.night) return
+      const { start, end } = this.night
+      if (field === 'start') return this.loadNights(value, value > end ? value : end)
+      return this.loadNights(value < start ? value : start, value)
+    },
+    async loadNights(start, end, days = 0) {
+      const state = this.night
+      if (!state) return
+      if (!start || !end || start > end || end > this.data.today) return notify('请检查起止日期，不能晚于今天')
+      if (Date.parse(end) - Date.parse(start) >= 366 * 86400000) return notify('一次最多查看 366 天')
+      const current = ++nightRevision
+      Object.assign(state, { start, end, days, busy: true, error: false, rows: [], totals: [] })
+      try {
+        const { rows } = await api.get('/dormitory/students/' + state.id + '/night-history', { start, end })
+        if (current !== nightRevision) return
+        const counts = {}
+        state.rows = rows.map((r, index) => {
+          counts[r.status] = (counts[r.status] || 0) + 1
+          return { ...r, index, label: labels[r.status], warn: ['late', 'absent'].includes(r.status) }
+        })
+        state.totals = ['present', 'on_leave', 'excused', 'late', 'absent', 'unchecked']
+          .filter(key => counts[key]).map(key => labels[key] + ' ' + counts[key])
+      } catch {
+        if (current === nightRevision) state.error = true
+      } finally {
+        if (current === nightRevision) state.busy = false
+      }
+    },
+    get tabs() {
+      const d = this.data
+      if (!d) return []
+      const keys = ['residents']
+      if (d.operate) keys.push('manage')
+      if (d.request && !d.family) keys.push('todo')
+      if (!d.family || d.request) keys.push('records')
+      if (d.operate || d.rooms.length) keys.push('rooms')
+      if (d.setup) keys.push('directory')
+      if (!d.family) keys.push('history')
+      return keys.map(k => option(k, k === 'todo' ? '待处理 ' + this.pending : labels[k]))
+    },
+    get pending() {
+      return this.data.records.filter(r => r.actions.length && !r.actions.includes('cancelled')).length
+    },
+    get roomOptions() { return [option(0, '全部房间'), ...this.data.rooms] },
+    get roomTitle() { return this.roomOptions.find(r => r.id === this.room)?.name || '全部房间' },
+    get rows() {
+      const d = this.data
+      if (!d) return []
+      let rows
+      if (this.tab === 'rooms') return d.rooms
+      if (this.tab === 'history') rows = d.history
+      else if (this.tab === 'records') rows = d.records
+      else if (this.tab === 'todo') rows = d.records.filter(r => r.actions.length)
+      else rows = d.students.filter(s => this.tab === 'directory' ? !s.stay_id : !!s.stay_id)
+      const q = this.search.trim()
+      return rows.filter(r => (!this.room || r.room_id === this.room || this.tab === 'directory') &&
+        [r.name, r.classes, r.number, r.location, labels[r.kind], r.legacy].some(t => (t || '').includes(q)))
+    },
+    get remaining() {
+      if (!this.data?.operate || this.tab !== 'manage' || this.data.day !== this.data.today ||
+          !this.room || this.search.trim()) return []
+      return this.rows.filter(s => !s.marks.evening)
+    },
+    get progressItems() {
+      if (!this.data || this.data.family || !['residents', 'manage'].includes(this.tab)) return []
+      const counts = {}
+      for (const s of this.rows) {
+        const mark = s.marks.evening || 'unchecked'
+        counts[mark] = (counts[mark] || 0) + 1
+      }
+      return ['unchecked', ...results, 'excused', 'late', 'absent'].filter(k =>
+        k === 'unchecked' || results.includes(k) || counts[k]).map(id =>
+        ({ id, name: labels[id], count: counts[id] || 0 }))
+    },
+    resetDetailFilters() {
+      this.detailClass = ''
+      this.detailRoom = null
+    },
+    showDetail(status = '') {
+      this.resetDetailFilters()
+      this.detailStatus = status
+    },
+    get checkDetail() {
+      if (!this.detailStatus || !this.progressItems.length) return null
+      // 选项仅来自当前状态下可见的完整名单，不受首页分页和弹窗内二次筛选影响。
+      const scope = this.rows.filter(s => (s.marks.evening || 'unchecked') === this.detailStatus)
+      const classNames = new Set()
+      const roomNames = new Map()
+      const knownRooms = new Map(this.data.rooms.map(r => [r.id, r.name]))
+      const students = []
+      for (const s of scope) {
+        const classes = (s.classes || '未填班级').split('、').map(name => name.trim())
+        for (const name of classes) classNames.add(name)
+        // 班主任没有楼栋管理目录，用学生本人的床位信息显示楼栋和房间。
+        const room = knownRooms.get(s.room_id) || s.location?.replace(/\s*·\s*\d+床$/, '')
+        if (room && s.room_id) roomNames.set(s.room_id, room)
+        if (this.detailClass && !classes.includes(this.detailClass)) continue
+        if (this.detailRoom && this.detailRoom !== s.room_id) continue
+        students.push({
+          id: s.id, name: s.name, classes: s.classes || '未填班级', location: s.location,
+          evening: labels[s.marks.evening] || labels.unchecked,
+        })
+      }
+      const filtered = !!(this.detailClass || this.detailRoom)
+      const count = filtered ? students.length + ' / ' + scope.length : scope.length
+      return {
+        title: labels[this.detailStatus] + '名单（' + count + ' 人）',
+        context: [this.data.day, labels.evening, this.room ? this.roomTitle : '', this.search.trim()].filter(Boolean).join(' · '),
+        classes: [...classNames].sort().map(name => option(name, name)),
+        rooms: [...roomNames].map(([id, name]) => option(id, name)).sort((a, b) => a.name.localeCompare(b.name)),
+        filterKey: JSON.stringify([this.detailClass, this.detailRoom]),
+        filtered, total: scope.length, students,
+      }
+    },
+    get visible() {
+      return this.rows.slice(0, this.limit).map(row => {
+        const actions = []
+        const d = this.data
+        let title = row.name, subtitle = row.location, detail = '', badge = '', warn = false
+        let quick = false
+        if (['residents', 'manage', 'directory'].includes(this.tab)) {
+          title += row.classes ? ' · ' + row.classes : ''
+          if (!row.stay_id) {
+            subtitle = '学号 ' + row.number + (row.legacy ? ' · 原登记 ' + row.legacy : '')
+          } else if (!d.family) {
+            const mark = row.marks.evening
+            badge = labels[mark] || '未查'
+            warn = ['absent', 'late'].includes(mark)
+            if (this.tab === 'residents' && d.operate) {
+              quick = d.day === d.today && (!mark || (results.includes(mark) && !!row.check_ids?.evening))
+              if (quick) actions.push(...results)
+            } else {
+              detail = d.day.slice(0, 7) + '  ' + reference(row)
+              if (d.operate) actions.push('discipline')
+            }
+          }
+          if (row.stay_id && d.request && !d.operate) actions.push('leave')
+          if (d.operate && this.tab === 'manage') actions.push('move', 'checkout')
+          if (d.operate && this.tab === 'directory') actions.push('move')
+        } else if (this.tab === 'rooms') {
+          subtitle = '共 ' + row.capacity + ' 床 · 空余 ' + row.free.length + ' 床'
+          detail = row.free.length ? '可用床号  ' + row.free.join('、') : (row.capacity ? '已住满' : '未开放学生床位')
+          if (d.operate) actions.push('hygiene')
+        } else if (this.tab === 'history') {
+          detail = row.start.slice(0, 10) + ' 至 ' + (row.end?.slice(0, 10) || '今')
+        } else {
+          title = [row.name, labels[row.kind]].filter(Boolean).join(' · ')
+          subtitle = row.location + ' · ' + row.day + (row.through ? ' 至 ' + row.through : '')
+          detail = [row.note, row.reply && '处理反馈　' + row.reply].filter(Boolean).join(' / ')
+          badge = row.reply && row.kind === 'evening' ? labels[row.status] + ' · 已跟进' : labels[row.status]
+          warn = row.actions.length > 0
+          actions.push(...row.actions)
+          if (d.operate && row.day === d.today && row.kind === 'evening' && ['late','absent'].includes(row.status)) actions.push('correct')
+        }
+        const canViewNight = !d.family && ['residents', 'manage', 'history'].includes(this.tab)
+        return { row, title, subtitle, detail, badge, warn, quick, canViewNight, actions: actions.map(k =>
+          option(k, k === 'move' && row.stay_id ? '调寝' : verbs[k] || labels[k])) }
+      })
+    },
+    get buildings() {
+      return this.data.buildings.map(b => ({ ...b, manager: this.data.managers.find(m => m.id === b.manager_id)?.name || '未分配' }))
+    },
+    select(tab) { this.tab = tab; this.showDetail(); this.limit = 40; this.search = ''; this.room = 0 },
+    async load(day) {
+      if (this.busy) return
+      this.showNight()
+      const current = ++revision
+      this.busy = true
+      this.error = false
+      try {
+        const params = {}
+        if (day) params.day = day
+        const data = await api.get('/dormitory/overview', params)
+        if (current !== revision) return
+        this.data = data
+        if (!this.tabs.some(t => t.id === this.tab)) this.select('residents')
+        if (!this.roomOptions.some(r => r.id === this.room)) this.room = 0
+      } catch { this.error = true; this.data = null }
+      finally { this.busy = false }
+    },
+    async check(row, status) {
+      const d = this.data, kind = 'evening', stay = row.stay_id
+      if (!d?.operate || this.tab !== 'residents' || d.day !== d.today || !stay ||
+          this.busy || this.checking[stay] || !results.includes(status)) return
+      const previous = row.marks[kind], id = row.check_ids?.[kind]
+      if (previous === status || (previous && (!results.includes(previous) || !id))) return
+      this.checking[stay] = status
+      try {
+        const result = previous
+          ? await api.put('/dormitory/checks/' + id, { previous, status })
+          : await api.post('/dormitory/records', { stay_id: stay, day: d.day, kind, status })
+        row.marks[kind] = status
+        row.check_ids = { ...row.check_ids, [kind]: result.id }
+      } catch {
+        // 请求封装已提示失败，重新读取可恢复网络中断或其他人已查寝的状态。
+      } finally {
+        delete this.checking[stay]
+        if (!Object.keys(this.checking).length && !this.busy && this.data) {
+          // 保持列表、滚动位置和其他行可用，旧响应不能覆盖下一次登记。
+          const current = ++revision
+          try {
+            const data = await api.get('/dormitory/overview', { day: this.data.day })
+            if (current === revision && !Object.keys(this.checking).length) this.data = data
+          } catch { /* 保留已成功登记的结果 */ }
+        }
+      }
+    },
+    open(action, row = {}) {
+      const d = this.data
+      let path = 'records', method = 'post', form = {}, fields = []
+      const add = (key, label, type = 'text', options = [], optional = false) => fields.push({ key, label, type, options, optional })
+      const pick = (key, label, options, optional) => add(key, label, 'select', options, optional)
+      if (action === 'batch') {
+        const students = this.remaining
+        if (!students.length) return
+        path = 'room-checks'
+        form = { room_id: this.room, day: d.today, kind: 'evening', stay_ids: students.map(s => s.stay_id) }
+        row.name = this.roomTitle + ' · ' + labels.evening + '，确认以下 ' + students.length + ' 人在寝'
+        row.note = students.map(s => s.name).join('、')
+      } else if (action === 'correct') {
+        path = 'checks/' + row.id
+        method = 'put'
+        form.previous = row.status
+        pick('status', labels[row.kind] + '（原记录为' + labels[row.status] + '）',
+          choices(results))
+        add('note', '更正原因', 'textarea')
+      } else if (action === 'building' || action === 'manager') {
+        path = 'buildings'
+        if (row.id) {
+          path += '/' + row.id
+          method = 'put'
+          form.name = row.name
+          form.manager_id = row.manager_id
+        } else add('name', '楼栋名称')
+        pick('manager_id', '宿管老师', [option(null, '暂不分配'), ...d.managers], true)
+      } else if (action === 'room') {
+        path = 'rooms'
+        pick('building_id', '楼栋', d.buildings)
+        add('number', '房间号')
+        add('capacity', '床位数（1 至 50）', 'number')
+      } else if (['move', 'checkout'].includes(action)) {
+        path = 'moves'
+        form = { student_id: row.id, stay_id: row.stay_id }
+        if (action === 'move') {
+          const available = d.rooms.filter(r => r.free.length)
+          if (!available.length) return notify('暂无空床，请先添加房间')
+          pick('room_id', '目标房间', available)
+          pick('bed', '床位', [])
+        }
+      } else if (verbs[action]) {
+        path += '/' + row.id
+        method = 'put'
+        form.status = action
+        if (action !== 'cancelled') add('reply', '处理反馈', 'textarea', [], action === 'approved')
+      } else {
+        form = { day: d.today, kind: action }
+        if (action === 'hygiene') {
+          form.room_id = row.id
+          pick('status', '检查结果', choices(['passed', 'failed']))
+        } else form.stay_id = row.stay_id
+        if (action === 'leave') {
+          form.through = d.today
+          add('day', '离寝日期', 'date')
+          add('through', '请假截至日期（含当天）', 'date')
+        }
+        add('note', '情况说明', 'textarea', [], action === 'hygiene')
+      }
+      this.dialog = { action, title: action === 'move' && row.stay_id ? '调寝' : verbs[action] || labels[action],
+        context: [row.name, row.location, row.note].filter(Boolean).join(' · '), path: '/dormitory/' + path, method }
+      this.form = form
+      this.fields = fields
+    },
+    set(key, value) {
+      this.form[key] = value
+      if (key === 'room_id') {
+        this.form.bed = null
+        this.fields.find(f => f.key === 'bed').options = this.data.rooms.find(r => r.id === value).free.map(n => option(n, n + '床'))
+      }
+    },
+    async save() {
+      if (this.saving || !this.dialog) return
+      const { path, method, action } = this.dialog
+      const missing = this.fields.find(f => !f.optional && !String(this.form[f.key] ?? '').trim())
+      if (missing) return notify('请填写' + missing.label)
+      this.saving = true
+      try {
+        const result = await api[method](path, this.form)
+        this.dialog = null
+        notify(action === 'batch' ? '已登记 ' + result.count + ' 人' : '已保存')
+        if (['leave', 'discipline', 'hygiene'].includes(action)) this.select('records')
+        await this.load(this.data.day)
+      } catch { /* 两端已有统一错误提示，保留表单供修正 */ }
+      finally { this.saving = false }
+    },
+  }
+}
+
+// 档案和月评都按所选学生及月份读取，快速切换学生时丢弃迟到的响应。
+export function watchReference(props, watch, summary, get) {
+  watch(() => [props.student, props.month], async ([id, month], _, cleanup) => {
+    let active = true
+    cleanup(() => { active = false })
+    summary.value = ''
+    if (!id || month === '') return
+    try {
+      const data = await get({ student_id: id, ...(month ? { day: month + '-01' } : {}) })
+      const student = data.students[0]
+      if (active && student && (student.stay_id || Object.keys(student.stats).length)) {
+        summary.value = [student.location && '现住 ' + student.location,
+          data.day.slice(0, 7) + ' 住宿参考', reference(student)].filter(Boolean).join('　')
+      }
+    } catch {
+      if (active) summary.value = '住宿参考暂不可用'
+    }
+  }, { immediate: true })
+}

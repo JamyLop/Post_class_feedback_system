@@ -29,7 +29,7 @@
     <el-container class="main-container">
       <el-header class="header">
         <div class="header-left">
-          <span class="role-title">{{ auth.role === 'deyu_director' ? '德育主任工作台' : auth.role === 'admin' ? '校级工作台' : '班主任工作台' }}</span>
+          <span class="role-title">{{ auth.role === 'dorm_manager' ? '宿管工作台' : auth.role === 'deyu_director' ? '德育主任工作台' : auth.role === 'admin' ? '校级工作台' : '班主任工作台' }}</span>
           <span class="context-tag">{{ pageContext }}</span>
         </div>
         <div class="header-right">
@@ -38,7 +38,7 @@
             <span class="avatar-badge">{{ auth.user?.name?.slice(0, 1) || '用' }}</span>
             <div class="user-meta">
               <strong class="user-name">{{ auth.user?.name || '教师' }}</strong>
-              <small class="user-role-text">{{ auth.role === 'deyu_director' ? '德育主任' : auth.role === 'admin' ? '校长' : '班主任' }}</small>
+              <small class="user-role-text">{{ auth.role === 'dorm_manager' ? '宿管老师' : auth.role === 'deyu_director' ? '德育主任' : auth.role === 'admin' ? '校长' : '班主任' }}</small>
             </div>
           </div>
           <div class="divider"></div>
@@ -56,7 +56,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import SubjectPlanReminders from '../components/SubjectPlanReminders.vue'
-import { Bell, DataAnalysis, Files, Notebook, School, TrendCharts } from '@element-plus/icons-vue'
+import { OfficeBuilding, Bell, DataAnalysis, Files, Notebook, School, TrendCharts } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 
@@ -70,6 +70,7 @@ const activeMenu = computed(() => route.path)
 const menuItems = computed(() => {
   const role = auth.role
   const allItems = [
+    { index: role === 'dorm_manager' ? '/dormitory' : '/teacher/dormitory', icon: OfficeBuilding, title: '宿舍管理', roles: ['teacher', 'dorm_manager'] },
     { index: '/teacher/student-cases', icon: 'Files', title: '学生档案', roles: ['admin', 'teacher', 'deyu_director'] },
     { index: '/teacher/weekly-scores', icon: 'DataAnalysis', title: '月考成绩', roles: ['admin', 'teacher', 'deyu_director'] },
     { index: '/teacher/task-reminders', icon: 'Bell', title: '任务提醒', roles: ['admin', 'teacher'] },
@@ -83,6 +84,7 @@ const menuItems = computed(() => {
 })
 
 const pageContext = computed(() => {
+  if (route.path.includes('dormitory')) return '宿舍管理'
   if (route.path.includes('/student-cases/')) return '档案详情'
   if (route.path === '/teacher/student-cases') return '档案库'
   if (route.path === '/teacher/weekly-scores') return '月考'

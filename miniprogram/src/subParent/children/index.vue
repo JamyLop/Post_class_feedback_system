@@ -1,6 +1,7 @@
 <template>
   <view class="page">
     <WorkspaceLink />
+    <navigator url="/subDorm/index" style="color:var(--mp-primary);padding:24rpx 0">住宿服务 ›</navigator>
     <view class="head">
       <text class="h1">孩子的一生一案</text>
       <text class="p">查看已发布总案、学科方案与阶段复盘</text>

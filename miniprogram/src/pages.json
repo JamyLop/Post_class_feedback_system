@@ -56,6 +56,7 @@
     }
   ],
   "subPackages": [
+    { "root": "subDorm", "pages": [{ "path": "index", "style": { "navigationBarTitleText": "住宿服务", "enablePullDownRefresh": true } }] },
     {
       "root": "subParent",
       "pages": [
