@@ -284,12 +284,33 @@ def test_attendance_scope_and_totals(campus, db):
             unchecked=0, absent=0, late_names=["张三"], leave_names=["李四（待补理由）" if who in ("deyu1", "admin") else "李四"], absent_names=[],
         )]
     scoped = call("dorm1", path)
-    assert scoped == dict(day=day, scope="所管楼栋", summary_only=True, expected=1, actual=1)
+    assert scoped == dict(day=day, scope="所管楼栋", counts_only=True, include_day=False, rows=[dict(
+        name="一班（王老师）（李老师）", expected=1, actual=1, day=0, late=1, leave=0,
+        unchecked=0, absent=0, late_names=[], leave_names=[], absent_names=[],
+    )])
+    other, = call("dorm2", path)["rows"]
+    assert (other["expected"], other["actual"], other["leave"], other["leave_names"]) == (1, 0, 1, [])
     moved = call("admin", "moves", student_id=ids["student1"], stay_id=ids["stay1"],
                  room_id=ids["room2"], bed=2)["id"]
     call("dorm2", "records", kind="evening", stay_id=moved, day=day, status="present")
     row, = call("admin", path)["rows"]
     assert (row["expected"], row["actual"], row["late"]) == (3, 1, 0)
+    row, = call("dorm2", path)["rows"]
+    assert (row["expected"], row["actual"], row["late"], row["leave"]) == (2, 1, 0, 1)
+
+
+def test_dorm_attendance_groups_only_managed_residents(campus, db):
+    call, ids, day = campus
+    stay = call("admin", "moves", student_id=ids["student3"], room_id=ids["room1"], bed=2)["id"]
+    db.get(DormStay, stay).roster_class = "导入班"
+    db.commit()
+    call("dorm1", "records", kind="evening", stay_id=stay, day=day, status="absent")
+    rows = call("dorm1", f"attendance?day={day}")["rows"]
+    assert len(rows) == 2
+    assert {r["name"]: (r["expected"], r["unchecked"], r["absent"]) for r in rows} == {
+        "一班（王老师）": (1, 1, 0), "导入班": (1, 0, 1),
+    }
+    assert all(not r["absent_names"] for r in rows)
 
 
 def test_attendance_history(campus, db):
@@ -306,13 +327,13 @@ def test_attendance_history(campus, db):
     db.add(DormRecord(**fields, kind="morning", status="present"))
     db.commit()
     assert not call("teacher1", path)["rows"]
-    assert call("dorm1", path)["expected"] == 0
+    assert not call("dorm1", path)["rows"]
     row, = call("deyu1", path)["rows"]
     assert row["name"] == "导入班" and row["leave"] == 1 and "假条隐私" not in str(row)
     db.add(DormRecord(**fields, kind="evening", status="absent"))
     db.commit()
-    row = call("dorm2", path)
-    assert row["expected"] == 1 and row["actual"] == 0
+    row, = call("dorm2", path)["rows"]
+    assert row["name"] == "导入班" and row["expected"] == 1 and row["actual"] == 0
 
 
 def test_night_history_scope_and_moves(campus, db):
@@ -389,7 +410,7 @@ def test_leave_reason_and_export(campus):
     for who in ("dorm1", "teacher2"):
         assert "回家探亲" not in str(call(who))
         assert "回家探亲" not in str(call(who, report))
-    assert call("dorm1", report)["actual"] == 0
+    assert call("dorm1", report)["rows"][0]["actual"] == 0
     call("dorm1", f"checks/{rid}", previous="on_leave", status="present")
     assert "回家探亲" not in str(call("deyu1", report))
     call("dorm1", f"checks/{rid}", previous="present", status="on_leave")

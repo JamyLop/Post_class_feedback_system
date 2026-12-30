@@ -74,7 +74,26 @@ test('空名单、切换日期和旧预览响应不能保存错误图片', async
   assert.equal(vm.report, null)
 })
 
-test('宿管画布只有应到和实到，校级报表保留班主任填写的理由', () => {
+test('宿管按班绘制七列和总计，只显示所管楼栋人数，不带姓名或理由', () => {
+  const report = attendanceReport({ day, scope: '所管楼栋', counts_only: true, include_day: false, rows: [
+    { name: '优二（2）班（李老师）', expected: 18, actual: 14, day: 0, late: 1, leave: 2, absent: 1, unchecked: 1 },
+    { name: '优二（1）班（王老师）', expected: 16, actual: 13, day: 0, late: 0, leave: 0, absent: 0, unchecked: 3 },
+  ] }, '2026-12-29')
+  assert.equal(report.editable, false)
+  assert.equal(report.footer, '所管楼栋晚查 · 实到含晚到')
+  const text = []
+  const ctx = { measureText: s => ({ width: s.length * 31 }), scale() {}, fillRect() {},
+    fillText: s => text.push(s) }
+  drawAttendance({ getContext: () => ctx }, report)
+  assert.deepEqual(text, [
+    report.title, '班级', '应到', '实到', '走读', '晚到', '请假', '备注',
+    '优二（1）班（王老师）', '16', '13', '', '', '', '未查 3 人',
+    '优二（2）班（李老师）', '18', '14', '', '1', '2', '缺寝 1 人，未查 1 人',
+    '总计', '34', '27', '0', '1', '2', '缺寝 1 人，未查 4 人', report.footer, day,
+  ])
+})
+
+test('兼容旧版宿管合计，校级报表保留班主任填写的理由', () => {
   const report = attendanceReport({ day, scope: '所管楼栋', summary_only: true, expected: 36, actual: 31 }, day)
   const output = []
   const ctx = { measureText: text => ({ width: text.length * 31 }), scale() {}, fillRect() {},
@@ -83,5 +102,6 @@ test('宿管画布只有应到和实到，校级报表保留班主任填写的�
   assert.deepEqual(output, [report.title, '应到', '实到', '36', '31', report.footer, day])
   const full = structuredClone(sample)
   full.rows[0].leave_names = ['同学甲（家中有事）']
+  assert.equal(attendanceReport(full, day).editable, true)
   assert.match(attendanceReport(full, day).rows[0].note, /同学甲（家中有事）/)
 })

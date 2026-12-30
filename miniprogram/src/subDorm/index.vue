@@ -106,7 +106,7 @@
         <view class="actions">
           <button v-if="vm.editingNotes" class="primary" :loading="vm.exporting" @click="vm.previewReport(renderReport)">更新预览</button>
           <template v-else>
-            <button v-if="!vm.report.summaryOnly" @click="vm.editingNotes = true">编辑班级与备注</button>
+            <button v-if="vm.report.editable" @click="vm.editingNotes = true">编辑班级与备注</button>
             <button class="primary" :loading="savingImage" :disabled="savingImage" @click="saveReport">保存图片</button>
           </template>
         </view>

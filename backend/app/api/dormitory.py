@@ -588,7 +588,8 @@ def attendance(day: date, db: Database, user: HistoryViewer):
             reasons[sid] = record.leave_reason
 
     # 走读没有所属楼栋，宿管不可由报表反查校级数据。空宿舍号不代表走读。
-    if user.role != ROLE_DORM:
+    counts_only = user.role == ROLE_DORM
+    if not counts_only:
         day_students = db.query(User.id).filter(
             User.role == ROLE_STUDENT, User.status == USER_STATUS_ACTIVE,
             User.residence_type == "day", User.created_at <= boundary,
@@ -597,10 +598,6 @@ def attendance(day: date, db: Database, user: HistoryViewer):
             day_students = day_students.filter(User.id.in_(student_scope(db, user)))
         for (sid,) in day_students:
             states.setdefault(sid, "day")
-
-    if user.role == ROLE_DORM:
-        return {"day": day, "scope": "所管楼栋", "summary_only": True,
-                "expected": len(states), "actual": sum(v in ("present", "late") for v in states.values())}
 
     classes = attendance_classes(db, boundary, states, user) if states else {}
     groups = {}
@@ -618,14 +615,16 @@ def attendance(day: date, db: Database, user: HistoryViewer):
             continue
         key = "leave" if state == "on_leave" else state
         row[key] += 1
-        if key in ("leave", "late", "absent"):
+        # 宿管图片按班统计，接口也不下发学生姓名和请假理由。
+        if not counts_only and key in ("leave", "late", "absent"):
             if key == "leave" and user.role in DORM_ADMIN_ROLES:
                 reason = reasons.get(sid)
                 if reason is not None:
                     name += f"（{reason or '待补理由'}）"
             row[key + "_names"].append(name)
-    scope = "所带学生" if user.role == ROLE_TEACHER else "全校"
-    return {"day": day, "scope": scope, "include_day": True, "rows": list(groups.values())}
+    scope = {ROLE_DORM: "所管楼栋", ROLE_TEACHER: "所带学生"}.get(user.role, "全校")
+    return {"day": day, "scope": scope, "include_day": not counts_only,
+            "counts_only": counts_only, "rows": list(groups.values())}
 
 
 @router.get("/overview")

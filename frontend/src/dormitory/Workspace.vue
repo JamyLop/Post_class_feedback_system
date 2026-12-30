@@ -103,7 +103,7 @@
       <template #footer>
         <el-button v-if="vm.editingNotes" type="primary" :loading="vm.exporting" @click="vm.previewReport(renderReport)">更新预览</el-button>
         <template v-else-if="vm.report">
-          <el-button v-if="!vm.report.summaryOnly" @click="vm.editingNotes = true">编辑班级与备注</el-button>
+          <el-button v-if="vm.report.editable" @click="vm.editingNotes = true">编辑班级与备注</el-button>
           <el-button type="primary" @click="saveReport">保存图片</el-button>
         </template>
       </template>

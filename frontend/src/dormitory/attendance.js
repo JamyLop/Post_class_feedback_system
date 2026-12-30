@@ -2,14 +2,21 @@ const columns = ['expected', 'actual', 'day', 'late', 'leave']
 const fullWidths = [510, 116, 116, 116, 116, 116, 440]
 const fullHeaders = ['班级', '应到', '实到', '走读', '晚到', '请假', '备注']
 
+function countNotes(row) {
+  return [row.absent && '缺寝 ' + row.absent + ' 人', row.unchecked && '未查 ' + row.unchecked + ' 人']
+    .filter(Boolean).join('，')
+}
+
 export function attendanceReport(data, today) {
   const [, month, day] = data.day.split('-').map(Number)
   const title = '易飞特全日制' + month + '月' + day + '日出勤表'
+  // 兼容仍只提供宿管合计的旧服务端。
   if (data.summary_only) {
     return { title, day: data.day, footer: data.scope + '晚查', summaryOnly: true,
       total: { expected: data.expected, actual: data.actual }, filename: '晚查人数-' + data.day + '.png' }
   }
   const rows = data.rows.map(row => {
+    if (data.counts_only) return { ...row, label: row.name, note: countNotes(row) }
     const notes = []
     for (const [key, label] of [['leave', '请假'], ['late', '晚到'], ['absent', '缺寝']]) {
       const names = row[key + '_names']
@@ -22,11 +29,11 @@ export function attendanceReport(data, today) {
   for (const key of [...columns, 'unchecked', 'absent']) {
     total[key] = rows.reduce((sum, row) => sum + row[key], 0)
   }
-  total.note = [total.absent && '缺寝 ' + total.absent + ' 人', total.unchecked && '未查 ' + total.unchecked + ' 人']
-    .filter(Boolean).join('，')
+  total.note = countNotes(total)
   let footer = data.scope + '晚查 · 实到含晚到'
   if (data.day !== today && data.include_day) footer += ' · 走读按现有登记'
-  return { title, day: data.day, footer, rows, total, filename: '易飞特全日制出勤表-' + data.day + '.png' }
+  return { title, day: data.day, footer, rows, total, editable: !data.counts_only,
+    filename: '易飞特全日制出勤表-' + data.day + '.png' }
 }
 
 // 两端共用同一幅画布的布局。先测量完整班名、教师和备注，再逐行定高。
