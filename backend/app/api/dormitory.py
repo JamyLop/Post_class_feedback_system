@@ -83,7 +83,9 @@ class Transfer(Form):
     note: str = Field("", max_length=300)
 
 
-RecordKind = Literal["evening", "leave", "hygiene", "discipline"]
+CheckKind = Literal["noon", "evening"]
+CHECK_KINDS = get_args(CheckKind)
+RecordKind = Literal[CheckKind, "leave", "hygiene", "discipline"]
 
 
 class Entry(Form):
@@ -99,7 +101,7 @@ class Entry(Form):
 class RoomCheck(Form):
     room_id: int
     day: date
-    kind: Literal["evening"]
+    kind: CheckKind
     stay_ids: list[int] = Field(min_length=1, max_length=50)
 
 
@@ -296,7 +298,7 @@ def scoped_records(db, user):
 def allowed_actions(user, row):
     if row.kind == "transfer" and row.status == "pending":
         return ["approved", "rejected"] if user.role == ROLE_DEYU_DIRECTOR else []
-    if row.kind == "evening" and row.status == "on_leave" and row.leave_reason == "":
+    if row.kind in CHECK_KINDS and row.status == "on_leave" and row.leave_reason == "":
         return ["explain"] if user.role == ROLE_TEACHER else []
     if row.status not in ("pending", "absent", "late", "failed"):
         return []
@@ -307,7 +309,7 @@ def allowed_actions(user, row):
             return ["cancelled"]
     elif row.kind == "hygiene" and user.role in DORM_OPERATOR_ROLES:
         return ["done"]
-    elif row.kind in ("evening", "discipline") and user.role in DORM_STAFF_ROLES:
+    elif row.kind in (*CHECK_KINDS, "discipline") and user.role in DORM_STAFF_ROLES:
         if not row.reply:
             return ["done"]
     return []
@@ -375,7 +377,7 @@ def correct_check(record_id: int, body: Correction, db: Database, user: Operator
     result = scoped_records(db, user).filter(Record.id == record_id).with_for_update(of=Record).first()
     require(result)
     row, sid = result
-    require(row.kind == "evening" and row.day == school_now().date(), "仅可更正当日查寝", 422)
+    require(row.kind in CHECK_KINDS and row.day == school_now().date(), "仅可更正当日查寝", 422)
     require(
         row.status == body.previous and not approved_ids(db, [sid], row.day), "查寝状态已更新，请刷新", 409
     )
@@ -415,7 +417,7 @@ def record(body: Entry, db: Database, user: Viewer):
         stay = stay.with_for_update().first()
         require(stay, "无权操作或住宿已变更")
         values["room_id"] = stay.room_id
-        if kind == "evening":
+        if kind in CHECK_KINDS:
             require(body.status in ("present", "on_leave", "late", "absent"), "查寝状态无效", 422)
             if body.status == "on_leave":
                 values["leave_reason"] = ""
@@ -469,7 +471,7 @@ def handle(record_id: int, body: Handle, db: Database, user: Viewer):
     if body.status == "explain":
         require(body.reply, "请填写请假理由", 422)
         row.leave_reason = body.reply
-    elif row.kind == "evening":
+    elif row.kind in CHECK_KINDS:
         # 跟进不抹掉迟归、缺寝事实，评定按原记录统计。
         row.reply = body.reply
     else:
@@ -491,7 +493,8 @@ def scoped_stays(db, user):
 
 
 @router.get("/students/{student_id}/night-history")
-def night_history(student_id: int, start: date, end: date, db: Database, user: HistoryViewer):
+def night_history(student_id: int, start: date, end: date, db: Database, user: HistoryViewer,
+                  kind: CheckKind = "evening"):
     require(start <= end <= school_now().date(), "请检查起止日期，不能晚于今天", 422)
     require((end - start).days < 366, "一次最多查看 366 天", 422)
     stays = scoped_stays(db, user).filter(Stay.student_id == student_id).all()
@@ -500,7 +503,7 @@ def night_history(student_id: int, start: date, end: date, db: Database, user: H
     locations, nights = {}, {}
     for stay, room, building in stays:
         locations[stay.id] = f"{building.name} {room.number} · {stay.bed}床"
-        # 以学校日期的当晚床位补齐未查。退宿当天不补，调寝时也不为旧床位重复补记。
+        # 以学校日期的当日床位补齐未查。退宿当天不补，调寝时也不为旧床位重复补记。
         first = max(start, stay.created_at.astimezone(SCHOOL_TZ).date())
         stop = end + timedelta(days=1)
         if stay.ended_at:
@@ -511,12 +514,12 @@ def night_history(student_id: int, start: date, end: date, db: Database, user: H
     rows = []
     # 按当时的入住编号读取，包括退宿或调寝当天已登记的事实。
     for record, _ in scoped_records(db, user).filter(
-        Record.stay_id.in_(locations.keys()), Record.kind == "evening", Record.day.between(start, end)
+        Record.stay_id.in_(locations.keys()), Record.kind == kind, Record.day.between(start, end)
     ).order_by(Record.id.desc()):
         nights.pop(record.day, None)
         rows.append({"day": record.day, "location": locations[record.stay_id], "status": record.status})
 
-    # 已准假可跟随学生调寝，只在可见床位的空白晚查上标记，不返回假条内容。
+    # 已准假可跟随学生调寝，只在可见床位的未登记的时段上标记，不返回假条内容。
     excused = set()
     for day, through in (
         db.query(Record.day, Record.through)
@@ -564,11 +567,11 @@ def attendance_classes(db, boundary, ids, user):
 
 
 @router.get("/attendance")
-def attendance(day: date, db: Database, user: HistoryViewer):
+def attendance(day: date, db: Database, user: HistoryViewer, kind: CheckKind = "evening"):
     today = school_now().date()
     require(day <= today, "出勤日期不能晚于今天", 422)
     boundary = datetime.combine(day, time.max, tzinfo=SCHOOL_TZ)
-    # 当晚床位补齐未查。当天调寝、退宿仍保留已有晚查，多次登记取最后一条。
+    # 当日床位补齐未查。当天调寝、退宿仍保留该时段已有记录，多次登记取最后一条。
     stays = scoped_stays(db, user).filter(
         Stay.created_at <= boundary, or_(Stay.ended_at.is_(None), Stay.ended_at > boundary)
     )
@@ -578,7 +581,7 @@ def attendance(day: date, db: Database, user: HistoryViewer):
         states[sid] = "on_leave"
     checks = (
         scoped_records(db, user).add_columns(Stay.roster_class)
-        .filter(Record.kind == "evening", Record.day == day).order_by(Record.id)
+        .filter(Record.kind == kind, Record.day == day).order_by(Record.id)
     )
     reasons = {}
     for record, sid, roster_class in checks:
@@ -623,7 +626,7 @@ def attendance(day: date, db: Database, user: HistoryViewer):
                     name += f"（{reason or '待补理由'}）"
             row[key + "_names"].append(name)
     scope = {ROLE_DORM: "所管楼栋", ROLE_TEACHER: "所带学生"}.get(user.role, "全校")
-    return {"day": day, "scope": scope, "include_day": not counts_only,
+    return {"day": day, "kind": kind, "scope": scope, "include_day": not counts_only,
             "counts_only": counts_only, "rows": list(groups.values())}
 
 
@@ -694,7 +697,7 @@ def overview(
             for b in db.query(Building).order_by(Building.name)
         ]
     # 日常在寝记录量最大，只返回所选日。当月异常、其他事项和跨月未结事项仍可查阅。
-    awaiting = (Record.kind == "evening") & (Record.status == "on_leave") & (Record.leave_reason == "")
+    awaiting = Record.kind.in_(CHECK_KINDS) & (Record.status == "on_leave") & (Record.leave_reason == "")
     if user.role not in (*DORM_ADMIN_ROLES, ROLE_TEACHER):
         awaiting = False
     q = scoped_records(db, user).filter(
@@ -714,7 +717,7 @@ def overview(
     # 请假跟随学生跨楼调寝，宿管只需要知道当日是否已准假。
     if not family:
         for sid in approved_ids(db, list(active), day):
-            marks[sid] = {"evening": "excused"}
+            marks[sid] = dict.fromkeys(CHECK_KINDS, "excused")
     destinations = {}
     if head:
         destinations = {r.id: f"{b.name} {r.number}" for r, b in db.query(Room, Building).join(Building)}
@@ -727,7 +730,7 @@ def overview(
         if sid and sid not in users:
             continue
         if not family and first <= row.day < last and sid:
-            if row.kind == "evening":
+            if row.kind in CHECK_KINDS:
                 stats[sid][row.status] += 1
                 if row.day == day and row.stay_id == getattr(active.get(sid), "id", None):
                     if operate and marks[sid].get(row.kind) != "excused":

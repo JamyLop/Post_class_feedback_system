@@ -53,7 +53,7 @@ class DormStay(TimestampMixin, Base):
 
 
 class DormRecord(TimestampMixin, Base):
-    """仅登记晚查，保留旧时段的唯一约束。卫生按房间登记，其余关联当时的入住记录。"""
+    """午查和晚查分开登记，保留历史早查的唯一约束。卫生按房间登记，其余关联当时的入住记录。"""
 
     __tablename__ = "dorm_records"
     __table_args__ = (
@@ -63,7 +63,7 @@ class DormRecord(TimestampMixin, Base):
             "day",
             "kind",
             unique=True,
-            postgresql_where=text("kind IN ('morning','evening')"),
+            postgresql_where=text("kind IN ('morning','noon','evening')"),
         ),
     )
 

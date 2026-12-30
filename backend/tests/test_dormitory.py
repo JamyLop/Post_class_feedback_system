@@ -177,7 +177,7 @@ def test_direct_check_without_reason(campus):
                     kind="leave", note="申请住宿假")["id"]
     call("teacher1", f"records/{leave_id}", status="approved")
     student = call("dorm1")["students"][0]
-    assert student["marks"] == {"evening": "on_leave"}
+    assert student["marks"] == {"noon": "excused", "evening": "on_leave"}
     assert not student["check_ids"]
     call("admin", path, 409, previous="on_leave", status="present")
     call("admin", "records", 422, **{**body, "kind": "morning"})
@@ -203,7 +203,7 @@ def test_records(campus):
     call("student1", "records", 409, **leave)
     call("dorm1", f"records/{lid}", 403, status="approved")
     call("teacher1", f"records/{lid}", status="approved")
-    assert call("dorm1")["students"][0]["marks"] == {"evening": "absent"}
+    assert call("dorm1")["students"][0]["marks"] == {"noon": "excused", "evening": "absent"}
     assert call("student1")["records"][0]["status"] == "approved"
     assert call("parent1")["records"] == []
 
@@ -228,7 +228,11 @@ def test_room_check_and_correction(campus, db, client, auth):
     call("dorm1", "moves", 403, student_id=ids["student3"], stay_id=third, room_id=ids["room2"], bed=2)
     call("dorm1", "moves", student_id=ids["student3"], stay_id=third)
     summary = call("teacher1", f"overview?student_id={ids['student1']}")
-    assert summary["records"] == [] and summary["students"][0]["marks"]["evening"] == "excused"
+    assert summary["records"] == []
+    assert summary["students"][0]["marks"] == {"noon": "excused", "evening": "excused"}
+    call("dorm1", "records", 409, kind="noon", stay_id=ids["stay1"], day=day, status="present")
+    assert call("dorm1", "room-checks", kind="noon", room_id=ids["room1"], day=day,
+                stay_ids=[ids["stay1"]])["count"] == 0
     assert not call("teacher2", f"overview?student_id={ids['student1']}")["students"]
     case_id = db.query(StudentCase).one().id
     response = client.put(
@@ -284,7 +288,7 @@ def test_attendance_scope_and_totals(campus, db):
             unchecked=0, absent=0, late_names=["张三"], leave_names=["李四（待补理由）" if who in ("deyu1", "admin") else "李四"], absent_names=[],
         )]
     scoped = call("dorm1", path)
-    assert scoped == dict(day=day, scope="所管楼栋", counts_only=True, include_day=False, rows=[dict(
+    assert scoped == dict(day=day, kind="evening", scope="所管楼栋", counts_only=True, include_day=False, rows=[dict(
         name="一班（王老师）（李老师）", expected=1, actual=1, day=0, late=1, leave=0,
         unchecked=0, absent=0, late_names=[], leave_names=[], absent_names=[],
     )])
@@ -355,6 +359,44 @@ def test_night_history_scope_and_moves(campus, db):
     db.query(ClassStudent).filter_by(student_id=sid).delete()
     db.commit()
     call("teacher1", path, 403)
+
+
+def test_noon_and_evening_are_independent(campus):
+    call, ids, day = campus
+    stay = ids["stay1"]
+    entry = dict(kind="noon", day=day, stay_id=stay, status="on_leave")
+    for who in ("teacher1", "dorm2", "student1"):
+        call(who, "records", 403, **entry)
+    noon = call("dorm1", "records", **entry)["id"]
+    call("dorm1", "records", 409, **entry)
+    batch = dict(day=day, room_id=ids["room1"], stay_ids=[stay])
+    assert call("dorm1", "room-checks", kind="evening", **batch)["count"] == 1
+    assert call("dorm1", "room-checks", kind="noon", **batch)["count"] == 0
+    student = call("dorm1")["students"][0]
+    assert student["marks"] == {"noon": "on_leave", "evening": "present"}
+    assert student["check_ids"]["noon"] == noon != student["check_ids"]["evening"]
+    call("teacher1", f"records/{noon}", status="explain", reply="午间外出")
+    report = f"attendance?day={day}"
+    assert "午间外出" in str(call("admin", report + "&kind=noon"))
+    assert "午间外出" not in str(call("admin", report))
+    noon_report = call("dorm1", report + "&kind=noon")
+    assert "午间外出" not in str(noon_report) and noon_report["rows"][0]["leave"] == 1
+    assert call("dorm1", report)["rows"][0]["actual"] == 1
+    history = f"students/{ids['student1']}/night-history?start={day}&end={day}"
+    assert call("teacher1", history + "&kind=noon")["rows"][0]["status"] == "on_leave"
+    assert call("teacher1", history)["rows"][0]["status"] == "present"
+    call("dorm2", history + "&kind=noon", 403)
+    for path in (history, report):
+        call("admin", path + "&kind=morning", 422)
+    call("dorm1", f"checks/{noon}", previous="on_leave", status="present")
+    assert "午间外出" not in str(call("admin", report + "&kind=noon"))
+    call("dorm1", f"checks/{noon}", previous="present", status="absent", note="复核")
+    call("teacher1", f"records/{noon}", status="done", reply="已跟进")
+    student = call("dorm1")["students"][0]
+    assert student["marks"] == {"noon": "absent", "evening": "present"}
+    assert student["stats"]["absent"] == 1
+    assert call("dorm2", "room-checks", kind="noon", day=day, room_id=ids["room2"],
+                stay_ids=[ids["stay2"]])["count"] == 1
 
 
 def test_night_history_dates_leave_and_retired_morning(campus, db):

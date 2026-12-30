@@ -158,7 +158,7 @@ test('点击查寝统计查看完整名单，按筛选范围展示晚查且不�
   vm.detailStatus = 'unchecked'
   assert.equal(vm.checkDetail.students.length, 95)
   assert.deepEqual(vm.checkDetail.students[94], { id: 95, name: '演示95', classes: '演示班',
-    location: '演示楼 101 · 1床', evening: '未查' })
+    location: '演示楼 101 · 1床', evening: '未查', statusLabel: '未查' })
   vm.detailStatus = 'on_leave'
   assert.equal(vm.checkDetail.students.length, 0)
   students[94].marks.evening = 'on_leave'
@@ -169,7 +169,7 @@ test('点击查寝统计查看完整名单，按筛选范围展示晚查且不�
   vm.search = '演示94'
   assert.equal(vm.checkDetail.students.length, 0)
   vm.detailStatus = 'excused'
-  assert.equal(vm.checkDetail.students[0].evening, '已准假')
+  assert.equal(vm.checkDetail.students[0].statusLabel, '已准假')
   students[93].marks.evening = 'present'
   vm.detailStatus = 'present'
   assert.equal(vm.checkDetail.students.length, 1)
@@ -243,6 +243,55 @@ test('两端共用的其余正常只提交本寝室晚查未查且未请假的�
   assert.equal(vm.remaining.length, 0)
 })
 
+test('切换午晚查保留筛选，单人更正、整寝批量、历史和请假汇总都区分时段', async () => {
+  const day = '2026-12-30', requests = []
+  const student = { id: 1, name: '演示', stay_id: 5, room_id: 2, location: '东楼 101 · 1床',
+    marks: { evening: 'present' }, check_ids: { evening: 9 } }
+  const data = { today: day, day, rooms: [{ id: 2, name: '东楼 101' }], students: [student], operate: true,
+    records: ['noon', 'evening'].map(kind => ({ kind, day, status: 'on_leave', actions: [], leave_reason: '' })) }
+  const send = async (path, body) => { requests.push([path, body]); return { id: 10, rows: [] } }
+  const vm = workspace({ post: send, put: send, get: (path, params) =>
+    path.endsWith('/overview') ? data : send(path, params) }, assert.fail)
+  await vm.load()
+  vm.search = '演示'
+  vm.room = 2
+  vm.selectShift('noon')
+  vm.openRoomId = 2
+  assert.equal(vm.roomDetail.unchecked, 1)
+  assert.equal(vm.floors[0].rooms[0].unchecked, 1)
+  const saving = vm.check(student, 'on_leave')
+  vm.selectShift('evening')
+  assert.equal(vm.shift, 'noon')
+  await saving
+  assert.equal(vm.roomDetail.unchecked, 0)
+  assert.equal(vm.roomDetail.members[0].badge, '请假')
+  assert.equal(vm.floors[0].rooms[0].leave, 1)
+  vm.showDetail('on_leave')
+  assert.match(vm.checkDetail.context, /午查/)
+  assert.equal(vm.checkDetail.students[0].statusLabel, '请假')
+  await vm.showNight(student)
+  assert.equal(requests.at(-1)[1].kind, 'noon')
+  vm.selectShift('evening')
+  assert.equal(vm.night, null)
+  assert.equal(vm.checkDetail, null)
+  assert.equal(vm.roomDetail.members[0].badge, '在寝')
+  assert.equal(vm.search, '演示')
+  assert.equal(vm.room, 2)
+  vm.selectShift('noon')
+  await vm.check(student, 'present')
+  assert.deepEqual(requests[0], ['/dormitory/records', { day, kind: 'noon', status: 'on_leave', stay_id: 5 }])
+  assert.deepEqual(requests.at(-1), ['/dormitory/checks/10', { previous: 'on_leave', status: 'present' }])
+  assert.deepEqual(student.check_ids, { evening: 9, noon: 10 })
+  vm.select('reasons')
+  assert.deepEqual(vm.rows.map(r => r.kind), ['noon'])
+  vm.select('manage')
+  vm.room = 2
+  data.students.push({ id: 2, stay_id: 6, room_id: 2, marks: { evening: 'on_leave' } })
+  vm.open('batch')
+  assert.match(vm.dialog.context, /午查/)
+  assert.deepEqual(vm.form, { room_id: 2, kind: 'noon', day, stay_ids: [6] })
+})
+
 test('学号端没有宿管操作，历史家长只查看本人孩子床位', () => {
   const vm = workspace()
   vm.data = { family: true, students: [{ id: 1, stay_id: 10 }], rooms: [], records: [] }
@@ -286,7 +335,7 @@ test('就寝历史按学校日期取近7、30、90天和自定义区间，保留
   assert.deepEqual(requests.map(([, p]) => p.start), ['2024-02-24', '2024-02-01', '2023-12-03'])
   await vm.changeNightDate('start', '2024-02-01')
   await vm.changeNightDate('end', '2024-02-09')
-  assert.deepEqual(requests.at(-1), ['/dormitory/students/7/night-history', { start: '2024-02-01', end: '2024-02-09' }])
+  assert.deepEqual(requests.at(-1), ['/dormitory/students/7/night-history', { start: '2024-02-01', end: '2024-02-09', kind: 'evening' }])
   await vm.loadNights('2024-02-20', '2024-02-09')
   await vm.loadNights('2022-01-01', '2024-02-09')
   assert.equal(messages.length, 2)

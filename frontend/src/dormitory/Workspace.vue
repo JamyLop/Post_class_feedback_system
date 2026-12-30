@@ -7,11 +7,15 @@
         <p v-else-if="d?.request">住宿请假仅用于查寝登记，校内课程请假仍按原流程办理。</p>
       </div>
       <div class="tools">
+        <el-radio-group v-if="d && !d.family" :model-value="vm.shift" aria-label="查寝时段"
+          :disabled="vm.shiftDisabled" @change="kind => vm.selectShift(kind)">
+          <el-radio-button v-for="s in vm.shifts" :key="s.id" :value="s.id">{{ s.name }}</el-radio-button>
+        </el-radio-group>
         <el-date-picker v-if="d && !d.family" :model-value="d.day" type="date" value-format="YYYY-MM-DD"
           :clearable="false" :disabled="vm.busy" @update:model-value="day => vm.load(day)" />
         <el-button @click="vm.load(d?.day)">刷新</el-button>
         <el-button v-if="d && !d.family" type="primary" :loading="vm.exporting && !vm.report"
-          :disabled="vm.exportDisabled" @click="vm.previewReport(renderReport)">导出出勤表</el-button>
+          :disabled="vm.exportDisabled" @click="vm.previewReport(renderReport)">导出{{ vm.shiftLabel }}出勤表</el-button>
       </div>
     </header>
     <el-alert v-if="vm.error" title="加载失败，请刷新重试" type="error" :closable="false" />
@@ -29,7 +33,7 @@
       </div>
       <div class="bar check-summary" v-if="(vm.tab === 'residents' || vm.tab === 'manage') && !d.family">
         <div class="summary-links">
-          <strong>晚查</strong>
+          <strong>{{ vm.shiftLabel }}</strong>
           <button v-for="group in vm.progressItems" :key="group.id" type="button" aria-haspopup="dialog"
             :title="'查看' + group.name + '名单'" @click="vm.showDetail(group.id)">
             {{ group.name }} <b>{{ group.count }}</b><span aria-hidden="true">›</span>
@@ -46,7 +50,7 @@
           <strong>{{ b.name }}</strong>　{{ b.manager }}　<el-button link type="primary" @click="vm.open('manager', b)">分配宿管</el-button>
         </div>
       </template>
-      <p v-if="vm.tab === 'reasons'" class="hint">当日晚查请假 {{ vm.rows.length }} 人，待补理由 {{ vm.missingReasons }} 人。导出出勤表时自动带入已填理由。</p>
+      <p v-if="vm.tab === 'reasons'" class="hint">当日{{ vm.shiftLabel }}请假 {{ vm.rows.length }} 人，待补理由 {{ vm.missingReasons }} 人。导出{{ vm.shiftLabel }}出勤表时自动带入已填理由。</p>
       <p v-if="vm.tab === 'records'" class="hint">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</p>
       <p v-if="vm.tab === 'residents' && !d.family && d.day !== d.today" class="hint">按当前名单查阅所选日期。往期入住与退宿请看入住历史。</p>
       <section v-for="floor in floors" :key="floor.name" class="floor">
@@ -112,7 +116,7 @@
       append-to-body destroy-on-close @update:model-value="vm.openRoomId = null">
       <template v-if="roomDetail">
         <div class="room-summary" aria-live="polite">
-          {{ roomDetail.day }} 晚查 · {{ roomDetail.members.length }} 人 ·
+          {{ roomDetail.day }} {{ vm.shiftLabel }} · {{ roomDetail.members.length }} 人 ·
           {{ roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}
         </div>
         <div class="room-members">
@@ -125,9 +129,9 @@
             <el-button link type="primary" @click="vm.showNight(item.row)">就寝历史</el-button>
             <div v-if="item.quick" class="tools check-buttons">
               <el-button v-for="a in item.actions" :key="a.id" :type="a.id === 'present' ? 'primary' : 'warning'"
-                :plain="item.row.marks.evening !== a.id" :aria-pressed="item.row.marks.evening === a.id"
+                :plain="item.row.marks[vm.shift] !== a.id" :aria-pressed="item.row.marks[vm.shift] === a.id"
                 :loading="vm.checking[item.row.stay_id] === a.id" :disabled="!!vm.checking[item.row.stay_id]"
-                @click="vm.check(item.row, a.id)">{{ item.row.marks.evening === a.id ? '✓ ' : '' }}{{ a.name }}</el-button>
+                @click="vm.check(item.row, a.id)">{{ item.row.marks[vm.shift] === a.id ? '✓ ' : '' }}{{ a.name }}</el-button>
             </div>
             <template v-else>
               <el-tag :type="item.warn ? 'warning' : 'info'">{{ item.badge }}</el-tag>
@@ -155,12 +159,12 @@
         <div v-if="detail.students.length" :key="detail.filterKey" class="detail-list">
           <table>
             <thead><tr><th>姓名 / 班级</th><th>宿舍 / 床号</th>
-              <th class="current">晚查</th><th>历史</th>
+              <th class="current">{{ vm.shiftLabel }}</th><th>历史</th>
             </tr></thead>
             <tbody><tr v-for="s in detail.students" :key="s.id">
               <td><strong>{{ s.name }}</strong><small>{{ s.classes }}</small></td>
               <td>{{ s.location }}</td>
-              <td class="current">{{ s.evening }}</td>
+              <td class="current">{{ s.statusLabel }}</td>
               <td><el-button type="primary" link @click="vm.showNight(s)">就寝历史</el-button></td>
             </tr></tbody>
           </table>
@@ -168,7 +172,7 @@
         <el-empty v-else :description="detail.filtered ? '没有符合筛选条件的学生' : '当前范围内暂无符合该状态的学生'" :image-size="72" />
       </template>
     </el-dialog>
-    <el-dialog :model-value="!!night" :title="night?.name + ' · 就寝历史'" width="min(620px, 94vw)" top="8vh"
+    <el-dialog :model-value="!!night" :title="night?.name + ' · ' + vm.shiftLabel + '历史'" width="min(620px, 94vw)" top="8vh"
       append-to-body destroy-on-close @update:model-value="vm.showNight()">
       <template v-if="night">
         <div class="tools">
@@ -182,13 +186,13 @@
           <el-date-picker :model-value="night.end" aria-label="结束日期" :clearable="false" value-format="YYYY-MM-DD"
             @update:model-value="v => vm.changeNightDate('end', v)" />
         </div>
-        <p v-if="night.busy" role="status">正在加载晚查记录…</p>
+        <p v-if="night.busy" role="status">正在加载{{ vm.shiftLabel }}记录…</p>
         <p v-else-if="night.error">加载失败 <el-button link type="primary" @click="vm.loadNights(night.start, night.end, night.days)">重试</el-button></p>
         <template v-else-if="night.rows.length">
           <p class="night-totals"><span v-for="total in night.totals" :key="total">{{ total }}</span></p>
           <div class="detail-list nights">
             <table>
-              <thead><tr><th>日期</th><th>当晚宿舍 / 床号</th><th>晚查</th></tr></thead>
+              <thead><tr><th>日期</th><th>宿舍 / 床号</th><th>{{ vm.shiftLabel }}</th></tr></thead>
               <tbody><tr v-for="r in night.rows" :key="r.index">
                 <td>{{ r.day }}</td><td>{{ r.location }}</td>
                 <td :class="{ abnormal: r.warn, muted: r.status === 'unchecked' }">{{ r.label }}</td>

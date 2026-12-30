@@ -54,7 +54,22 @@ test('整日导出不受筛选影响，修改仅用于本次预览，家庭端�
   await vm.previewReport(assert.fail)
   vm.data = { day: '2026-12-29', today: day }
   await vm.previewReport(assert.fail)
-  assert.deepEqual(requests, [['/dormitory/attendance', { day }]])
+  assert.deepEqual(requests, [['/dormitory/attendance', { day, kind: 'evening' }]])
+})
+
+test('按时段导出，午查有独立标题、页脚和文件名，切换后清空旧预览', async () => {
+  const vm = workspace({ get: async (_, { kind }) => ({ ...sample, kind }) }, assert.fail)
+  vm.data = { day, today: day }
+  vm.selectShift('noon')
+  await vm.previewReport(report => report.title)
+  assert.match(vm.image, /午查/)
+  assert.match(vm.report.footer, /午查/)
+  assert.match(vm.report.filename, /午查/)
+  vm.selectShift('evening')
+  assert.equal(vm.report, null)
+  assert.equal(vm.image, '')
+  await vm.previewReport(report => report.footer)
+  assert.match(vm.image, /晚查/)
 })
 
 test('空名单、切换日期和旧预览响应不能保存错误图片', async () => {
