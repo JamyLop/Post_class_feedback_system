@@ -101,16 +101,27 @@ class ClassOut(BaseModel):
     teacher_name: str = ""
 
 
+class EnrollmentResidence(StudentResidence):
+    room_id: int | None = Field(None, ge=1)
+    bed: int | None = Field(None, ge=1)
+
+    @model_validator(mode="after")
+    def check_bed(self):
+        if (self.room_id is None) != (self.bed is None) or (self.bed and self.residence_type != "boarding"):
+            raise ValueError("住校分床请同时选择房间和床位")
+        return self
+
+
 class StudentAdd(BaseModel):
     student_ids: list[int] = Field(min_length=1)
-    residences: dict[int, StudentResidence] = Field(default_factory=dict)
+    residences: dict[int, EnrollmentResidence] = Field(default_factory=dict)
     enrollment_month: int | None = Field(
         default=None, ge=1, le=12,
         description="入学月份；传入时临时账号（ZX开头）按班级学号规则重编，位号自动取空位",
     )
 
 
-class StudentCreateAndEnroll(StudentResidence):
+class StudentCreateAndEnroll(EnrollmentResidence):
     """班主任在班级内直接新建学生并入班，仅需录入档案信息，账号自动生成。"""
 
     name: str = Field(min_length=1, max_length=64, description="学生姓名")

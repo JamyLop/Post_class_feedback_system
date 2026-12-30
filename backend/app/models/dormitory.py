@@ -78,3 +78,8 @@ class DormRecord(TimestampMixin, Base):
     note: Mapped[str] = mapped_column(String(300), default="")
     reply: Mapped[str] = mapped_column(String(300), default="")
     handler_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+    # NULL 保留旧晚查不追补，空串表示等待班主任补充。
+    leave_reason: Mapped[str | None] = mapped_column(String(300))
+    # 调宿记录用 stay_id 指向原入住，room_id 和 target_bed 指向目标床位。
+    target_bed: Mapped[int | None] = mapped_column(Integer)

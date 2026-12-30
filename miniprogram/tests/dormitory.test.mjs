@@ -327,3 +327,43 @@ test('快速切换时间范围或学生后丢弃旧响应', async () => {
   assert.equal(vm.night.id, 2)
   assert.equal(vm.night.busy, false)
 })
+
+test('班主任仅能直接分空床，调宿走审批，查寝请假生成补理由待办', async () => {
+  const day = '2026-12-30'
+  const student = { id: 7, stay_id: 3, name: '学生甲', marks: {}, location: '东楼 201' }
+  const data = { today: day, day, request: true, head: true, rooms: [], free_rooms: [{ id: 8, name: '西楼', free: [2] }],
+    students: [student, { id: 9, name: '学生乙' }],
+    records: [{ id: 13, kind: 'evening', day, status: 'on_leave', leave_reason: '', actions: ['explain'] }] }
+  const requests = []
+  const send = async (url, body) => { requests.push([url, body]); return { id: 1 } }
+  const vm = workspace({ get: async () => data, post: send, put: send }, () => {})
+  await vm.load()
+  assert.ok(vm.tabs.some(t => t.id === 'directory'))
+  assert.deepEqual(vm.visible[0].actions.map(a => a.id), ['leave', 'transfer'])
+  vm.open('transfer', student)
+  vm.set('room_id', 8)
+  vm.set('bed', 2)
+  await vm.save()
+  vm.select('directory')
+  vm.open('move', vm.rows[0])
+  vm.set('room_id', 8)
+  vm.set('bed', 2)
+  await vm.save()
+  vm.select('todo')
+  assert.equal(vm.visible[0].actions[0].name, '补充请假理由')
+  vm.open('explain', vm.rows[0])
+  vm.set('reply', '家中有事')
+  await vm.save()
+  assert.deepEqual(requests, [
+    ['/dormitory/transfers', { stay_id: 3, room_id: 8, bed: 2 }],
+    ['/dormitory/moves', { student_id: 9, stay_id: undefined, room_id: 8, bed: 2 }],
+    ['/dormitory/records/13', { status: 'explain', reply: '家中有事' }],
+  ])
+  data.leave_summary = true
+  assert.ok(vm.tabs.some(t => t.id === 'reasons'))
+  vm.select('reasons')
+  assert.equal(vm.missingReasons, 1)
+  data.records[0].leave_reason = '回家探亲'
+  assert.equal(vm.missingReasons, 0)
+  assert.match(vm.visible[0].detail, /回家探亲/)
+})

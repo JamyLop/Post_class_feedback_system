@@ -43,7 +43,7 @@
           <text class="candidate-name">{{ stu.name }}</text>
           <text class="candidate-meta">{{ stu.username }}{{ (stu.username || '').startsWith('ZX') ? ' · 临时账号，入班重编' : '' }}</text>
           <view v-if="selectedIds.has(stu.id) && stu.needs_enrollment_dorm" @click.stop>
-            <EnrollmentResidence v-model="choices[stu.id]" />
+            <EnrollmentResidence class-enrollment v-model="choices[stu.id]" :boarding-only="stu.residence_type === 'boarding'" />
           </view>
         </view>
       </view>

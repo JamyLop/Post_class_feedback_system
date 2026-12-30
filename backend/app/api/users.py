@@ -191,7 +191,7 @@ def list_users(
             User.username.ilike(like) | User.name.ilike(like)
         )
     rows = q.order_by(User.id.desc()).offset(offset).limit(limit).all()
-    missing = missing_enrollment_dorms(db, rows)
+    missing = missing_enrollment_dorms(db, rows, include_boarding=user.role == ROLE_TEACHER)
     result = [UserOut.model_validate(row) for row in rows]
     for item in result:
         item.needs_enrollment_dorm = item.id in missing

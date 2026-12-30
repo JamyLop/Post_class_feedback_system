@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 
-from app.models.class_ import Class, ClassStudent, StudentGuardian
+from app.models.class_ import Class, ClassStudent, ClassTeacher, StudentGuardian
 from app.models.dormitory import DormRecord, DormRoom, DormStay
 from app.models.student_case import CaseCycle, CaseStudentProfile, StudentCase
 from app.models.user import User
@@ -165,7 +165,7 @@ def test_direct_check_without_reason(campus):
     assert student["marks"] == {"evening": "on_leave"}
     assert student["check_ids"] == {"evening": check_id}
     assert call("student1")["records"] == []
-    assert not call("teacher1")["records"][0]["actions"]
+    assert call("teacher1")["records"][0]["actions"] == ["explain"]
     path = f"checks/{check_id}"
     call("dorm2", path, 403, previous="on_leave", status="present")
     call("dorm1", path, previous="on_leave", status="present")
@@ -259,6 +259,62 @@ def test_retired_repairs_are_inaccessible(campus, db):
     assert old.status == "pending"
 
 
+def test_attendance_scope_and_totals(campus, db):
+    call, ids, day = campus
+    path = f"attendance?day={day}"
+    cls = db.query(Class).one()
+    db.add(ClassTeacher(class_id=cls.id, teacher_id=ids["teacher2"], role="head_teacher"))
+    db.get(User, ids["student3"]).residence_type = "day"
+    for key in ("student2", "student3"):
+        db.add(ClassStudent(class_id=cls.id, student_id=ids[key]))
+    extra = Class(name="短期", grade=cls.grade, class_type="短期班", teacher_id=cls.teacher_id)
+    db.add(extra)
+    db.flush()
+    db.add(ClassStudent(class_id=extra.id, student_id=ids["student1"]))
+    db.commit()
+    for role in ("student1", "parent1", "subject"):
+        call(role, path, 403)
+    call("admin", f"attendance?day={school_now().date() + timedelta(days=1)}", 422)
+    assert call("admin", path)["rows"][0]["unchecked"] == 2
+    call("dorm1", "records", kind="evening", stay_id=ids["stay1"], day=day, status="late")
+    call("dorm2", "records", kind="evening", stay_id=ids["stay2"], day=day, status="on_leave")
+    for who in ("admin", "deyu1", "teacher1", "teacher2"):
+        assert call(who, path)["rows"] == [dict(
+            name="一班（王老师）（李老师）", expected=3, actual=1, day=1, late=1, leave=1,
+            unchecked=0, absent=0, late_names=["张三"], leave_names=["李四（待补理由）" if who in ("deyu1", "admin") else "李四"], absent_names=[],
+        )]
+    scoped = call("dorm1", path)
+    assert scoped == dict(day=day, scope="所管楼栋", summary_only=True, expected=1, actual=1)
+    moved = call("admin", "moves", student_id=ids["student1"], stay_id=ids["stay1"],
+                 room_id=ids["room2"], bed=2)["id"]
+    call("dorm2", "records", kind="evening", stay_id=moved, day=day, status="present")
+    row, = call("admin", path)["rows"]
+    assert (row["expected"], row["actual"], row["late"]) == (3, 1, 0)
+
+
+def test_attendance_history(campus, db):
+    call, ids, _ = campus
+    now = school_now()
+    day = now.date() - timedelta(days=2)
+    path = f"attendance?day={day}"
+    stay = db.get(DormStay, ids["stay2"])
+    stay.roster_class = "导入班"
+    stay.created_at = now - timedelta(days=4)
+    stay.ended_at = now - timedelta(days=1)
+    fields = dict(stay_id=stay.id, room_id=stay.room_id, actor_id=ids["admin"], day=day)
+    db.add(DormRecord(**fields, kind="leave", through=day, status="approved", note="假条隐私"))
+    db.add(DormRecord(**fields, kind="morning", status="present"))
+    db.commit()
+    assert not call("teacher1", path)["rows"]
+    assert call("dorm1", path)["expected"] == 0
+    row, = call("deyu1", path)["rows"]
+    assert row["name"] == "导入班" and row["leave"] == 1 and "假条隐私" not in str(row)
+    db.add(DormRecord(**fields, kind="evening", status="absent"))
+    db.commit()
+    row = call("dorm2", path)
+    assert row["expected"] == 1 and row["actual"] == 0
+
+
 def test_night_history_scope_and_moves(campus, db):
     call, ids, today = campus
     sid = ids["student1"]
@@ -312,3 +368,96 @@ def test_night_history_dates_leave_and_retired_morning(campus, db):
     call("admin", f"{path}?start={day - timedelta(days=366)}&end={today}", 422)
     call("admin", f"{path}?start={today}&end={day - timedelta(days=1)}", 422)
     call("admin", f"{path}?start={today}&end={day + timedelta(days=1)}", 422)
+
+
+def test_leave_reason_and_export(campus):
+    call, ids, day = campus
+    rid = call("dorm1", "records", stay_id=ids["stay1"], day=day, kind="evening", status="on_leave")["id"]
+    path = f"records/{rid}"
+    for role in ("admin", "deyu1", "dorm1", "teacher2", "student1"):
+        call(role, path, 403, status="explain", reply="无权补充")
+    call("teacher1", path, 422, status="explain", reply=" ")
+    assert call("teacher1", "overview?day=2025-01-01")["records"][0]["actions"] == ["explain"]
+    call("teacher1", path, status="explain", reply="回家探亲")
+    call("teacher1", path, 403, status="explain", reply="重复")
+    assert not call("teacher1")["records"][0]["actions"]
+    assert call("deyu1")["records"][0]["leave_reason"] == "回家探亲"
+    report = f"attendance?day={day}"
+    assert "回家探亲" in str(call("deyu1", report))
+    assert call("admin", report) == call("deyu1", report)
+    assert call("admin")["leave_summary"] and call("deyu1")["leave_summary"]
+    for who in ("dorm1", "teacher2"):
+        assert "回家探亲" not in str(call(who))
+        assert "回家探亲" not in str(call(who, report))
+    assert call("dorm1", report)["actual"] == 0
+    call("dorm1", f"checks/{rid}", previous="on_leave", status="present")
+    assert "回家探亲" not in str(call("deyu1", report))
+    call("dorm1", f"checks/{rid}", previous="present", status="on_leave")
+    assert call("teacher1")["records"][0]["actions"] == ["explain"]
+
+
+def test_teacher_assignment_and_transfer(campus, db):
+    call, ids, _ = campus
+    sid = ids["student3"]
+    db.add(ClassStudent(class_id=db.query(Class).one().id, student_id=sid))
+    db.commit()
+    assert sid in {s["id"] for s in call("teacher1")["students"]}
+    assert "张三" not in str(call("teacher1", "free-beds"))
+    call("teacher2", "moves", 403, student_id=sid, room_id=ids["room1"], bed=2)
+    stay = call("teacher1", "moves", student_id=sid, room_id=ids["room1"], bed=2)["id"]
+    target = dict(stay_id=stay, room_id=ids["room2"], bed=2)
+    call("teacher1", "moves", 403, student_id=sid, **target)
+    call("teacher1", "moves", 403, student_id=sid, stay_id=stay)
+    call("teacher2", "transfers", 403, **target)
+    rid = call("teacher1", "transfers", **target)["id"]
+    call("teacher1", "transfers", 409, **target)
+    item = call("deyu1")["records"][0]
+    assert "→ 2号楼 101 · 2床" in item["location"]
+    assert item["applicant"] == "王老师" and item["classes"] == "一班"
+    assert not call("admin")["records"][0]["actions"]
+    assert not call("dorm2")["records"]
+    for who in ("teacher1", "admin", "dorm1"):
+        call(who, f"records/{rid}", 403, status="approved")
+    call("deyu1", f"records/{rid}", status="rejected", reply="暂缓")
+    assert db.get(DormStay, stay).ended_at is None
+    rid = call("teacher1", "transfers", **target)["id"]
+    call("deyu1", f"records/{rid}", status="approved")
+    call("deyu1", f"records/{rid}", 403, status="approved")
+    assert db.query(DormStay).filter_by(student_id=sid, ended_at=None).one().room_id == ids["room2"]
+    assert db.get(User, sid).dorm_number == "2号楼 101"
+
+
+def test_transfer_bed_taken_or_stay_ended(campus, db):
+    call, ids, _ = campus
+    rid = call("teacher1", "transfers", stay_id=ids["stay1"], room_id=ids["room2"], bed=2)["id"]
+    call("admin", "moves", student_id=ids["student3"], room_id=ids["room2"], bed=2)
+    call("deyu1", f"records/{rid}", 409, status="approved")
+    assert db.get(DormRecord, rid).status == "pending"
+    assert db.get(DormStay, ids["stay1"]).ended_at is None
+    call("admin", "moves", student_id=ids["student1"], stay_id=ids["stay1"])
+    call("deyu1", f"records/{rid}", 403, status="approved")
+
+
+def test_enroll_with_bed(campus, db, client, auth):
+    call, ids, _ = campus
+    cls = db.query(Class).one()
+    cls.name = "高三1班"
+    incoming = db.get(User, ids["student3"])
+    incoming.residence_type, incoming.dorm_number = "boarding", "预登记"
+    db.commit()
+    assert client.get("/api/users?keyword=student3", headers=auth("teacher1")).json()[0]["needs_enrollment_dorm"]
+    url = f"/api/classes/{cls.id}/students"
+    info = dict(residence_type="boarding", dorm_number="错误输入", room_id=ids["room1"], bed=2)
+    data = dict(student_ids=[ids["student3"]], residences={ids["student3"]: info})
+    res = client.post(url, headers=auth("teacher1"), json=data)
+    assert res.status_code == 200, res.text
+    assert db.get(User, ids["student3"]).dorm_number == "1号楼 101"
+    data = dict(name="新学生", seat_number=7, **info)
+    res = client.post(url + "/create", headers=auth("teacher1"), json=data)
+    assert res.status_code == 409, res.text
+    assert not db.query(User).filter_by(name="新学生").first()
+    data["room_id"] = ids["room2"]
+    res = client.post(url + "/create", headers=auth("teacher1"), json=data)
+    assert res.status_code == 200, res.text
+    sid = res.json()["id"]
+    assert db.query(DormStay).filter_by(student_id=sid).one().bed == 2

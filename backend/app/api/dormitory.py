@@ -1,7 +1,7 @@
 """住宿工作台。班级、家庭、身份和审计沿用一生一案。"""
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Annotated, Literal, get_args
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.deps import require_roles
 from app.core.database import get_db
-from app.models.class_ import Class, ClassStudent
+from app.models.class_ import Class, ClassStudent, ClassTeacher
 from app.models.dormitory import (
     DormBuilding as Building,
 )
@@ -25,7 +25,7 @@ from app.models.dormitory import (
 from app.models.dormitory import (
     DormStay as Stay,
 )
-from app.models.student_case import CaseStudentProfile, StudentCase
+from app.services.dorm_beds import available_rooms, check_target, sync_profiles
 from app.models.user import (
     ROLE_ADMIN,
     ROLE_DEYU_DIRECTOR,
@@ -36,7 +36,7 @@ from app.models.user import (
     USER_STATUS_ACTIVE,
     User,
 )
-from app.services.class_transfer_service import SCHOOL_TZ, current_head_student_ids
+from app.services.class_transfer_service import SCHOOL_TZ, current_head_student_ids, roster_at
 from app.services.monthly_sms_schedule import school_now
 from app.services.student_case_service import audit, family_student_ids
 
@@ -76,6 +76,13 @@ class Move(Form):
     bed: int | None = Field(None, ge=1)
 
 
+class Transfer(Form):
+    stay_id: int
+    room_id: int
+    bed: int = Field(ge=1)
+    note: str = Field("", max_length=300)
+
+
 RecordKind = Literal["evening", "leave", "hygiene", "discipline"]
 
 
@@ -106,7 +113,7 @@ class Correction(Form):
 
 
 class Handle(Form):
-    status: Literal["approved", "rejected", "done", "cancelled"]
+    status: Literal["approved", "rejected", "done", "cancelled", "explain"]
     reply: str = Field("", max_length=300)
 
 
@@ -159,7 +166,16 @@ def add_room(body: RoomForm, db: Database, user: DormAdmin):
 
 
 @router.post("/moves")
-def move(body: Move, db: Database, user: Operator):
+def move(body: Move, db: Database, user: HistoryViewer):
+    if user.role == ROLE_TEACHER:
+        require(body.stay_id is None and body.room_id and body.bed, "班主任仅可直接分床，调宿请提交申请")
+        require(db.query(User.id).filter(
+            User.id == body.student_id, User.id.in_(student_scope(db, user))
+        ).with_for_update().first())
+    return apply_move(body, db, user)
+
+
+def apply_move(body, db, user, approval=None):
     # 宿管只对已在管辖范围内的在住学生调寝或退宿，不开放全校学籍检索。
     if user.role == ROLE_DORM:
         require(
@@ -187,11 +203,15 @@ def move(body: Move, db: Database, user: Operator):
         require(old.room_id in managed and (body.room_id is None or body.room_id in managed))
     now = school_now()
     if old:
+        # 同一入住一旦结束，旧申请不能被重复批准或用于另一张床。
+        pending = db.query(Record).filter_by(kind="transfer", stay_id=old.id, status="pending")
+        if approval:
+            pending = pending.filter(Record.id != approval.id)
+        pending.update({"status": "cancelled", "handler_id": user.id}, synchronize_session=False)
         old.ended_at = now
         db.flush()
     if body.room_id is not None:
-        room = db.get(Room, body.room_id)
-        require(room and body.bed in room.student_beds(), "床位无效", 422)
+        room = check_target(db, body.room_id, body.bed)
         require(student.status == USER_STATUS_ACTIVE, "账号已停用", 422)
         require(not old or (room.id, body.bed) != (old.room_id, old.bed), "请选择新床位", 422)
         obj = Stay(student_id=student.id, room_id=room.id, bed=body.bed,
@@ -211,10 +231,31 @@ def move(body: Move, db: Database, user: Operator):
             Record.status.in_(["pending", "approved"]),
         ).update({"status": "cancelled", "handler_id": user.id}, synchronize_session=False)
     # 同步各期档案的当前宿舍展示字段，已保存的历史版本快照不回写。
-    db.query(CaseStudentProfile).filter(
-        CaseStudentProfile.student_case_id.in_(db.query(StudentCase.id).filter_by(student_id=student.id))
-    ).update({"dorm_number": student.dorm_number}, synchronize_session=False)
-    return save(db, user, obj, "move" if body.room_id else "checkout", {"from": body.stay_id})
+    sync_profiles(db, student)
+    detail = {"from": body.stay_id}
+    if approval:
+        audit(db, user.id, "dorm.handle", approval.__tablename__, approval.id, detail={"status": "approved"})
+        detail["application"] = approval.id
+    return save(db, user, obj, "move" if body.room_id else "checkout", detail)
+
+
+@router.get("/free-beds")
+def free_beds(db: Database, user: Annotated[User, Depends(require_roles([ROLE_TEACHER]))]):
+    return available_rooms(db)
+
+
+@router.post("/transfers")
+def request_transfer(body: Transfer, db: Database, user: Annotated[User, Depends(require_roles([ROLE_TEACHER]))]):
+    stay = db.query(Stay).filter(
+        Stay.id == body.stay_id, Stay.student_id.in_(student_scope(db, user)), Stay.ended_at.is_(None)
+    ).with_for_update().first()
+    require(stay, "仅可为所带在住学生申请调宿")
+    require(not db.query(Record.id).filter_by(kind="transfer", stay_id=stay.id, status="pending").first(),
+            "已有待审批调宿申请", 409)
+    check_target(db, body.room_id, body.bed)
+    row = Record(**body.model_dump(exclude={"bed"}), target_bed=body.bed, actor_id=user.id, kind="transfer", status="pending",
+                 day=school_now().date())
+    return save(db, user, row, "transfer")
 
 
 def rooms_for(db, user):
@@ -239,10 +280,10 @@ def scoped_records(db, user):
     q = (
         db.query(Record, Stay.student_id)
         .outerjoin(Stay, Record.stay_id == Stay.id)
-        .filter(Record.kind.in_(get_args(RecordKind)))
+        .filter(Record.kind.in_((*get_args(RecordKind), "transfer")))
     )
     if user.role == ROLE_DORM:
-        return q.filter(Record.room_id.in_(rooms_for(db, user).with_entities(Room.id)))
+        return q.filter(Record.kind != "transfer", Record.room_id.in_(rooms_for(db, user).with_entities(Room.id)))
     if user.role == ROLE_PARENT:
         return q.filter(False)
     if user.role in (ROLE_TEACHER, ROLE_STUDENT):
@@ -253,6 +294,10 @@ def scoped_records(db, user):
 
 
 def allowed_actions(user, row):
+    if row.kind == "transfer" and row.status == "pending":
+        return ["approved", "rejected"] if user.role == ROLE_DEYU_DIRECTOR else []
+    if row.kind == "evening" and row.status == "on_leave" and row.leave_reason == "":
+        return ["explain"] if user.role == ROLE_TEACHER else []
     if row.status not in ("pending", "absent", "late", "failed"):
         return []
     if row.kind == "leave":
@@ -342,6 +387,7 @@ def correct_check(record_id: int, body: Correction, db: Database, user: Operator
         require(body.note, "请填写更正原因", 422)
     before = {"status": row.status, "note": row.note, "reply": row.reply, "handler_id": row.handler_id}
     row.status, row.note, row.reply, row.handler_id = body.status, body.note, "", None
+    row.leave_reason = "" if body.status == "on_leave" else None
     return save(db, user, row, "correct", before)
 
 
@@ -371,6 +417,8 @@ def record(body: Entry, db: Database, user: Viewer):
         values["room_id"] = stay.room_id
         if kind == "evening":
             require(body.status in ("present", "on_leave", "late", "absent"), "查寝状态无效", 422)
+            if body.status == "on_leave":
+                values["leave_reason"] = ""
             require(not approved_ids(db, [stay.student_id], today), "已批准住宿请假，请刷新", 409)
         else:
             require(body.note, "请填写事由", 422)
@@ -398,12 +446,30 @@ def record(body: Entry, db: Database, user: Viewer):
 
 @router.put("/records/{record_id}")
 def handle(record_id: int, body: Handle, db: Database, user: Viewer):
-    result = scoped_records(db, user).filter(Record.id == record_id).with_for_update(of=Record).first()
+    scope = scoped_records(db, user).filter(Record.id == record_id)
+    # 与直接调宿保持学生、入住、申请的加锁顺序。
+    if user.role == ROLE_DEYU_DIRECTOR and body.status == "approved":
+        transfer = scope.filter(Record.kind == "transfer").first()
+        if transfer:
+            db.query(User).filter_by(id=transfer[1]).with_for_update().first()
+            db.query(Stay).filter_by(id=transfer[0].stay_id).with_for_update().first()
+    result = scope.populate_existing().with_for_update(of=Record).first()
     require(result)
-    row, _sid = result
+    row, sid = result
     require(body.status in allowed_actions(user, row), "无权处理或记录已更新")
     require(body.reply or body.status not in ("rejected", "done"), "请填写处理结果", 422)
-    if row.kind == "evening":
+    if row.kind == "transfer" and body.status == "approved":
+        head = db.get(User, row.actor_id)
+        require(head.role == ROLE_TEACHER and head.status == USER_STATUS_ACTIVE and db.query(User.id).filter(
+            User.id == sid, User.id.in_(student_scope(db, head))
+        ).first(), "申请人已非当前班主任，请驳回后重新申请", 409)
+        row.status, row.reply, row.handler_id = body.status, body.reply, user.id
+        return apply_move(Move(student_id=sid, stay_id=row.stay_id, room_id=row.room_id, bed=row.target_bed),
+                          db, user, approval=row)
+    if body.status == "explain":
+        require(body.reply, "请填写请假理由", 422)
+        row.leave_reason = body.reply
+    elif row.kind == "evening":
         # 跟进不抹掉迟归、缺寝事实，评定按原记录统计。
         row.reply = body.reply
     else:
@@ -466,6 +532,102 @@ def night_history(student_id: int, start: date, end: date, db: Database, user: H
     return {"rows": sorted(rows, key=lambda row: row["day"], reverse=True)}
 
 
+def attendance_classes(db, boundary, ids, user):
+    classes = {c.id: c for c in db.query(Class)}
+    heads = {c.id: [c.teacher_id] for c in classes.values()}
+    for link in db.query(ClassTeacher).filter_by(role="head_teacher").order_by(ClassTeacher.id):
+        if link.teacher_id not in heads[link.class_id]:
+            heads[link.class_id].append(link.teacher_id)
+    head_ids = {i for group in heads.values() for i in group}
+    names = dict(db.query(User.id, User.name).filter(User.id.in_(head_ids)).all())
+    roster, _ = roster_at(db, boundary, classes)
+    by_student = defaultdict(list)
+    for member, _student in roster:
+        if member.student_id in ids:
+            by_student[member.student_id].append(classes[member.class_id])
+
+    def priority(c):
+        # 兼报短期班、1V1 时只计一人。班主任优先显示本人带的班级。
+        return (
+            user.role == ROLE_TEACHER and user.id not in heads[c.id],
+            not (c.school_year_starts_on <= boundary.date() <= c.school_year_ends_on),
+            c.class_type != "全年班",
+            -c.school_year_starts_on.toordinal(),
+            c.id,
+        )
+
+    result = {}
+    for sid, options in by_student.items():
+        cls = min(options, key=priority)
+        result[sid] = cls.name + "".join(f"（{names[i]}）" for i in heads[cls.id] if names.get(i))
+    return result
+
+
+@router.get("/attendance")
+def attendance(day: date, db: Database, user: HistoryViewer):
+    today = school_now().date()
+    require(day <= today, "出勤日期不能晚于今天", 422)
+    boundary = datetime.combine(day, time.max, tzinfo=SCHOOL_TZ)
+    # 当晚床位补齐未查。当天调寝、退宿仍保留已有晚查，多次登记取最后一条。
+    stays = scoped_stays(db, user).filter(
+        Stay.created_at <= boundary, or_(Stay.ended_at.is_(None), Stay.ended_at > boundary)
+    )
+    labels = {s.student_id: s.roster_class for s, _, _ in stays}
+    states = {sid: "unchecked" for sid in labels}
+    for sid in approved_ids(db, list(labels), day):
+        states[sid] = "on_leave"
+    checks = (
+        scoped_records(db, user).add_columns(Stay.roster_class)
+        .filter(Record.kind == "evening", Record.day == day).order_by(Record.id)
+    )
+    reasons = {}
+    for record, sid, roster_class in checks:
+        labels.setdefault(sid, roster_class)
+        states[sid] = record.status
+        if record.status == "on_leave" and user.role in DORM_ADMIN_ROLES:
+            reasons[sid] = record.leave_reason
+
+    # 走读没有所属楼栋，宿管不可由报表反查校级数据。空宿舍号不代表走读。
+    if user.role != ROLE_DORM:
+        day_students = db.query(User.id).filter(
+            User.role == ROLE_STUDENT, User.status == USER_STATUS_ACTIVE,
+            User.residence_type == "day", User.created_at <= boundary,
+        )
+        if user.role == ROLE_TEACHER:
+            day_students = day_students.filter(User.id.in_(student_scope(db, user)))
+        for (sid,) in day_students:
+            states.setdefault(sid, "day")
+
+    if user.role == ROLE_DORM:
+        return {"day": day, "scope": "所管楼栋", "summary_only": True,
+                "expected": len(states), "actual": sum(v in ("present", "late") for v in states.values())}
+
+    classes = attendance_classes(db, boundary, states, user) if states else {}
+    groups = {}
+    for sid, name in db.query(User.id, User.name).filter(User.id.in_(states)).order_by(User.name, User.id):
+        title = classes.get(sid) or labels.get(sid) or "未填班级"
+        row = groups.setdefault(title, dict(
+            name=title, expected=0, actual=0, day=0, late=0, leave=0, absent=0, unchecked=0,
+            leave_names=[], late_names=[], absent_names=[],
+        ))
+        state = states[sid]
+        row["expected"] += 1
+        if state in ("present", "late"):
+            row["actual"] += 1
+        if state == "present":
+            continue
+        key = "leave" if state == "on_leave" else state
+        row[key] += 1
+        if key in ("leave", "late", "absent"):
+            if key == "leave" and user.role in DORM_ADMIN_ROLES:
+                reason = reasons.get(sid)
+                if reason is not None:
+                    name += f"（{reason or '待补理由'}）"
+            row[key + "_names"].append(name)
+    scope = "所带学生" if user.role == ROLE_TEACHER else "全校"
+    return {"day": day, "scope": scope, "include_day": True, "rows": list(groups.values())}
+
+
 @router.get("/overview")
 def overview(
     db: Database,
@@ -481,6 +643,7 @@ def overview(
     last = date(first.year + int(first.month == 12), first.month % 12 + 1, 1)
     family = user.role in families
     setup = user.role in DORM_ADMIN_ROLES and student_id is None
+    head = user.role == ROLE_TEACHER and student_id is None
     operate = user.role in DORM_OPERATOR_ROLES and student_id is None
     stays = scoped_stays(db, user)
     if student_id is not None:
@@ -490,10 +653,14 @@ def overview(
     stays = stays.order_by(Stay.id.desc()).all()
     locations = {s.id: f"{b.name} {r.number} · {s.bed}床" for s, r, b in stays}
     active = {s.student_id: s for s, _, _ in stays if s.ended_at is None}
-    # 班主任没有全楼房间目录，按已经过权限筛选的入住记录提供分组信息。
+    # 班主任只能看到本班学生及可分配的空床，分组人数也按班级范围计算。
     room_info = {r.id: (b.name, r.number) for s, r, b in stays if s.ended_at is None}
     names = db.query(User.id, User.name, User.username, User.dorm_number, User.residence_type).filter(User.role == ROLE_STUDENT)
-    if setup:
+    if head:
+        names = names.filter(User.id.in_(student_scope(db, user)), or_(
+            User.status == USER_STATUS_ACTIVE, User.id.in_({s.student_id for s, _, _ in stays})
+        ))
+    elif setup:
         names = names.filter(or_(User.status == USER_STATUS_ACTIVE, User.id.in_(active.keys())))
     else:
         names = names.filter(User.id.in_({s.student_id for s, _, _ in stays}))
@@ -528,9 +695,13 @@ def overview(
             for b in db.query(Building).order_by(Building.name)
         ]
     # 日常在寝记录量最大，只返回所选日。当月异常、其他事项和跨月未结事项仍可查阅。
+    awaiting = (Record.kind == "evening") & (Record.status == "on_leave") & (Record.leave_reason == "")
+    if user.role not in (*DORM_ADMIN_ROLES, ROLE_TEACHER):
+        awaiting = False
     q = scoped_records(db, user).filter(
-        or_(Record.status.notin_(["present", "on_leave"]), Record.day == day),
+        or_(awaiting, Record.status.notin_(["present", "on_leave"]), Record.day == day),
         or_(
+            awaiting,
             (Record.day >= first) & (Record.day < last),
             (Record.day < last) & (Record.through >= first),
             Record.status.in_(["pending", "failed"]),
@@ -545,7 +716,15 @@ def overview(
     if not family:
         for sid in approved_ids(db, list(active), day):
             marks[sid] = {"evening": "excused"}
-    for row, sid in q.order_by(Record.id.desc()):
+    destinations = {}
+    if head:
+        destinations = {r.id: f"{b.name} {r.number}" for r, b in db.query(Room, Building).join(Building)}
+    elif setup:
+        destinations = {r["id"]: r["name"] for r in rooms.values()}
+    items = q.order_by(Record.id.desc()).all()
+    applicants = {row.actor_id for row, _ in items if row.kind == "transfer"}
+    applicant_names = dict(db.query(User.id, User.name).filter(User.id.in_(applicants)).all()) if applicants else {}
+    for row, sid in items:
         if sid and sid not in users:
             continue
         if not family and first <= row.day < last and sid:
@@ -560,6 +739,10 @@ def overview(
         if student_id is not None:
             continue
         actions = allowed_actions(user, row)
+        location = locations.get(row.stay_id) or rooms.get(row.room_id, {}).get("name", "")
+        if row.kind == "transfer":
+            location += f" → {destinations.get(row.room_id, '')} · {row.target_bed}床"
+
         records.append(
             {
                 "id": row.id,
@@ -572,14 +755,17 @@ def overview(
                 "student_id": sid,
                 "name": users[sid].name if sid else "",
                 "room_id": row.room_id,
-                "location": locations.get(row.stay_id) or rooms.get(row.room_id, {}).get("name", ""),
+                "location": location,
+                "classes": "、".join(classes[sid]) if sid and not family else "",
+                "applicant": applicant_names.get(row.actor_id) if row.kind == "transfer" else None,
+                "leave_reason": row.leave_reason if user.role in (*DORM_ADMIN_ROLES, ROLE_TEACHER) else None,
                 "actions": actions,
             }
         )
     students = []
     for sid, u in users.items():
         stay = active.get(sid)
-        if not stay and not family and not setup and student_id is None:
+        if not stay and not family and not setup and not head and student_id is None:
             continue
         students.append(
             {
@@ -588,9 +774,9 @@ def overview(
                 "classes": "、".join(classes[sid]) or (
                     stay.roster_class if not family and stay and stay.roster_class else ""
                 ),
-                "number": u.username if setup else "",
-                "legacy": u.dorm_number if setup and not stay else "",
-                "residence_type": u.residence_type if setup else None,
+                "number": u.username if setup or head else "",
+                "legacy": u.dorm_number if (setup or head) and not stay else "",
+                "residence_type": u.residence_type if setup or head else None,
                 "stay_id": stay.id if stay else None,
                 "room_id": stay.room_id if stay else None,
                 "building_name": room_info[stay.room_id][0] if stay else "",
@@ -622,6 +808,9 @@ def overview(
         "today": today,
         "shift": "evening",
         "day": day,
+        "leave_summary": setup,
+        "head": head,
+        "free_rooms": available_rooms(db) if head else [],
         "setup": setup,
         "operate": operate,
         "family": family,

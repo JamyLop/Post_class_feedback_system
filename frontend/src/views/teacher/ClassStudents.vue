@@ -57,7 +57,7 @@
             <el-form-item label="生源地学校">
               <el-input v-model="newForm.source_school" placeholder="填写学生原就读学校" maxlength="128" />
             </el-form-item>
-            <EnrollmentResidence v-model="newForm.residence" />
+            <EnrollmentResidence class-enrollment v-model="newForm.residence" />
             <el-form-item label="了解渠道">
               <el-input v-model="newForm.channel" placeholder="选填，例如：转介绍 / 线上咨询" maxlength="64" clearable />
             </el-form-item>
@@ -89,7 +89,7 @@
             <el-table-column prop="username" label="登录用户名" />
           </el-table>
           <el-form v-if="needsDorm.length" label-position="top" class="enrollment-dorms">
-            <EnrollmentResidence v-for="stu in needsDorm" :key="stu.id" v-model="choices[stu.id]"
+            <EnrollmentResidence class-enrollment v-for="stu in needsDorm" :key="stu.id" v-model="choices[stu.id]" :boarding-only="stu.residence_type === 'boarding'"
               :label="stu.name + '（' + stu.username + '）住宿方式'" />
           </el-form>
         </el-tab-pane>

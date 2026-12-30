@@ -93,19 +93,34 @@ for (const [path, fields] of [
 }
 
 for (const path of ['../src/components/EnrollmentResidence.vue', '../../frontend/src/components/EnrollmentResidence.vue']) {
-  test(path + ' 切换到走读后不保留之前的宿舍号', () => {
+  test(path + ' 切换走读清空床位，班主任入班时选择实际空床', async () => {
     const source = fs.readFileSync(new URL(path, import.meta.url), 'utf8')
     const props = { modelValue: { residence_type: 'boarding', dorm_number: '206' } }
     const sandbox = {
+      ref, computed, watch, useAuthStore: () => ({ role: 'teacher' }),
+      http: { get: async () => [{ id: 7, name: '东楼 205', free: [2, 4] }] },
       defineProps: () => props,
       defineEmits: () => (event, value) => { assert.equal(event, 'update:modelValue'); props.modelValue = value },
     }
-    vm.runInNewContext(source.match(/<script setup>([\s\S]*?)<\/script>/)[1], sandbox)
+    const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/mg, '')
+    vm.runInNewContext(script, sandbox)
     sandbox.selectType('day')
     assert.equal(props.modelValue.residence_type, 'day')
     assert.equal(props.modelValue.dorm_number, '')
     sandbox.selectType('boarding')
     assert.equal(residenceError(props.modelValue), '请填写宿舍号')
+    props.classEnrollment = true
+    const teacher = { ...sandbox }
+    vm.runInNewContext(script, teacher)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    teacher.selectRoom(7)
+    assert.equal(residenceError(props.modelValue), '请选择宿舍和床位')
+    teacher.selectBed(4)
+    assert.deepEqual(residencePayload(props.modelValue), {
+      residence_type: 'boarding', dorm_number: '东楼 205', room_id: 7, bed: 4,
+    })
+    teacher.selectType('day')
+    assert.deepEqual(residencePayload(props.modelValue), { residence_type: 'day' })
   })
 }
 

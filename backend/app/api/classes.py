@@ -11,6 +11,7 @@ from app.core.pagination import MAX_LIMIT
 from app.models.class_ import Class, ClassStudent, StudentConsultant
 from app.models.user import ROLE_ADMIN, ROLE_CONSULTANT, ROLE_DEYU_DIRECTOR, ROLE_STUDENT, ROLE_SUBJECT_TEACHER, ROLE_TEACHER, User
 from app.core.security import hash_password
+from app.services.dorm_beds import assign_at_enrollment
 from app.services.enrollment import missing_enrollment_dorms
 
 from app.schemas.class_ import (
@@ -302,6 +303,10 @@ def add_students(
             ).first()
             if link is None:
                 db.add(StudentConsultant(consultant_id=user.id, student_id=sid))
+        if sid in body.residences:
+            if sid not in missing and stu.residence_type == "boarding" and body.residences[sid].residence_type == "day":
+                raise HTTPException(422, "已登记住校，请选择床位")
+            assign_at_enrollment(db, user, stu, body.residences[sid])
         added.append(stu)
     db.commit()
     return added
@@ -399,6 +404,7 @@ def create_and_add_student(
     db.add(stu)
     db.flush()
     db.add(ClassStudent(class_id=class_id, student_id=stu.id))
+    assign_at_enrollment(db, user, stu, body)
     # 咨询老师选填：若传入则自动建立学生-咨询老师关联，方便后续在咨询侧展示
     if consultant is not None:
         db.add(StudentConsultant(consultant_id=consultant.id, student_id=stu.id))

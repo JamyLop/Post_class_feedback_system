@@ -43,7 +43,7 @@
           <text class="field-label">生源地学校</text>
           <input v-model="form.source_school" placeholder="填写学生原就读学校" class="input" />
         </view>
-        <EnrollmentResidence v-model="form.residence" />
+        <EnrollmentResidence class-enrollment v-model="form.residence" />
         <view class="field">
           <text class="field-label">了解渠道</text>
           <input v-model="form.channel" placeholder="选填，例如：转介绍 / 线上咨询" class="input" />

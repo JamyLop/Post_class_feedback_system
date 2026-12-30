@@ -10,6 +10,8 @@
         <el-date-picker v-if="d && !d.family" :model-value="d.day" type="date" value-format="YYYY-MM-DD"
           :clearable="false" :disabled="vm.busy" @update:model-value="day => vm.load(day)" />
         <el-button @click="vm.load(d?.day)">刷新</el-button>
+        <el-button v-if="d && !d.family" type="primary" :loading="vm.exporting && !vm.report"
+          :disabled="vm.exportDisabled" @click="vm.previewReport(renderReport)">导出出勤表</el-button>
       </div>
     </header>
     <el-alert v-if="vm.error" title="加载失败，请刷新重试" type="error" :closable="false" />
@@ -44,6 +46,7 @@
           <strong>{{ b.name }}</strong>　{{ b.manager }}　<el-button link type="primary" @click="vm.open('manager', b)">分配宿管</el-button>
         </div>
       </template>
+      <p v-if="vm.tab === 'reasons'" class="hint">当日晚查请假 {{ vm.rows.length }} 人，待补理由 {{ vm.missingReasons }} 人。导出出勤表时自动带入已填理由。</p>
       <p v-if="vm.tab === 'records'" class="hint">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</p>
       <p v-if="vm.tab === 'residents' && !d.family && d.day !== d.today" class="hint">按当前名单查阅所选日期。往期入住与退宿请看入住历史。</p>
       <section v-for="floor in floors" :key="floor.name" class="floor">
@@ -83,6 +86,28 @@
       </el-empty>
       <el-button v-if="!vm.roomView && vm.limit < vm.rows.length" @click="vm.limit += 40">显示更多（共 {{ vm.rows.length }} 条）</el-button>
     </div>
+    <el-dialog :model-value="!!vm.report" :title="vm.editingNotes ? '编辑班级与备注' : '出勤表预览'"
+      width="min(960px, 95vw)" top="6vh" append-to-body destroy-on-close @close="vm.closeReport()">
+      <template v-if="vm.report">
+        <p class="report-info">{{ vm.report.day }} · {{ vm.report.footer }}{{ vm.editingNotes ? '。班级、老师和备注仅修改本次图片。' : '。不受搜索和房间筛选影响。' }}</p>
+        <div class="report-body">
+          <template v-if="vm.editingNotes">
+            <div v-for="item in vm.report.rows" :key="item.name" class="report-row">
+              <el-input v-model="item.label" :aria-label="item.name + '班级及老师'" :placeholder="item.name" />
+              <el-input v-model="item.note" :aria-label="item.name + '备注'" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" placeholder="可填写返校时间等" />
+            </div>
+          </template>
+          <img v-else :src="vm.image" :alt="vm.report.title" />
+        </div>
+      </template>
+      <template #footer>
+        <el-button v-if="vm.editingNotes" type="primary" :loading="vm.exporting" @click="vm.previewReport(renderReport)">更新预览</el-button>
+        <template v-else-if="vm.report">
+          <el-button v-if="!vm.report.summaryOnly" @click="vm.editingNotes = true">编辑班级与备注</el-button>
+          <el-button type="primary" @click="saveReport">保存图片</el-button>
+        </template>
+      </template>
+    </el-dialog>
     <el-dialog :model-value="!!roomDetail" :title="roomDetail?.title" width="min(720px, 94vw)" top="9vh"
       append-to-body destroy-on-close @update:model-value="vm.openRoomId = null">
       <template v-if="roomDetail">
@@ -200,6 +225,7 @@ import { computed, onMounted, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
 import http from '../api'
 import { workspace } from './workspace'
+import { drawAttendance } from './attendance'
 const vm = reactive(workspace({ get: (url, params) => http.get(url, { params }), post: http.post, put: http.put },
   message => ElMessage.info(message)))
 const d = computed(() => vm.data)
@@ -211,9 +237,25 @@ const count = computed(() => d.value.students.filter(s => s.stay_id).length)
 const free = computed(() => d.value.rooms.reduce((n, r) => n + r.free.length, 0))
 const empty = computed(() => vm.tab === 'residents' && !count.value ? '暂无已分配床位' : '暂无符合条件的记录')
 function close() { if (!vm.saving) vm.dialog = null }
+function renderReport(report) {
+  const canvas = document.createElement('canvas')
+  drawAttendance(canvas, report)
+  return canvas.toDataURL('image/png')
+}
+function saveReport() {
+  const link = document.createElement('a')
+  link.href = vm.image
+  link.download = vm.report.filename
+  link.click()
+}
 onMounted(() => vm.load())
 </script>
 <style scoped>
+.report-info { margin: 0 0 12px; }
+.report-body { max-height: 60vh; overflow: auto; }
+.report-body img { display: block; width: 100%; }
+.report-row { display: grid; grid-template-columns: 2fr 3fr; gap: 8px; align-items: start; margin: 0 0 16px; }
+@media(max-width: 600px) { .report-row { grid-template-columns: 1fr; } }
 .check-summary { background: #f4f7fb; padding: 4px 8px; border-radius: 8px; }
 .floor + .floor { margin-top: 26px; }
 .floor h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; font-size: 16px; margin: 0 0 12px; }

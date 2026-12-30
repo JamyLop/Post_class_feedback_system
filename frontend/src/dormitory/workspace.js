@@ -1,5 +1,8 @@
+import { attendanceReport } from './attendance.js'
+
 // 两端共享工作台状态与表单。传入各端已有的请求封装，避免共用运行时或复制鉴权。
 export const labels = {
+  explain: '补充请假理由', transfer: '调宿申请', reasons: '请假汇总',
   evening: '晚查', unchecked: '未查', present: '在寝', on_leave: '请假', absent: '缺寝', late: '迟归', excused: '已准假',
   pending: '待处理', approved: '已批准', rejected: '已驳回', cancelled: '已撤销',
   done: '已处理', leave: '住宿请假', discipline: '纪律记录', hygiene: '卫生检查',
@@ -7,7 +10,7 @@ export const labels = {
   move: '分配床位', checkout: '退宿', residents: '住宿名单', manage: '住宿管理', records: '事项记录', history: '入住历史',
   correct: '更正查寝', batch: '其余正常', rooms: '楼栋房间', directory: '待分床', todo: '待处理',
 }
-const verbs = { approved: '批准', rejected: '驳回', done: '完成跟进', cancelled: '撤销申请' }
+const verbs = { explain: '补充请假理由', approved: '批准', rejected: '驳回', done: '完成跟进', cancelled: '撤销申请' }
 export function reference(s) {
   const stats = s?.stats || {}
   return ['absent', 'late', 'discipline'].map(k => labels[k] + ' ' + (stats[k] || 0)).join('  ·  ')
@@ -22,13 +25,46 @@ function roomAddress(student) {
 }
 
 export function workspace(api, notify) {
-  let revision = 0, nightRevision = 0
+  let revision = 0, nightRevision = 0, exportRevision = 0
   const results = ['present', 'on_leave']
   return {
     data: null, busy: false, saving: false, error: false, tab: 'residents', search: '', room: 0,
     checking: {}, detailStatus: '', dialog: null, fields: [], form: {}, limit: 40,
     detailClass: '', detailRoom: null, openRoomId: null,
     night: null,
+    report: null, exporting: false, editingNotes: false, image: '',
+    get exportDisabled() {
+      return this.exporting || this.busy || this.saving || !!Object.keys(this.checking).length ||
+        !this.data || this.data.family || this.data.day > this.data.today
+    },
+    closeReport() {
+      exportRevision++
+      this.exporting = this.editingNotes = false
+      this.report = null
+      this.image = ''
+    },
+    async previewReport(render) {
+      if (this.exportDisabled) return
+      const current = ++exportRevision
+      const { day, today } = this.data
+      this.exporting = true
+      try {
+        // 整日出勤按权限汇总，不受工作台房间、搜索或分页影响。
+        const report = this.report || attendanceReport(await api.get('/dormitory/attendance', { day }), today)
+        if (current !== exportRevision) return
+        if (!report.summaryOnly && !report.rows.length) return notify('所选日期暂无可导出的出勤名单')
+        const image = await render(report)
+        if (current !== exportRevision) return
+        if (!image || image === 'data:,') throw new Error()
+        this.report = report
+        this.image = image
+        this.editingNotes = false
+      } catch {
+        if (current === exportRevision) notify('出勤表生成失败，请重试')
+      } finally {
+        if (current === exportRevision) this.exporting = false
+      }
+    },
     nightRanges: [option(7, '近一周'), option(30, '近一个月'), option(90, '近三个月')],
     showNight(student) {
       if (!student) {
@@ -76,8 +112,8 @@ export function workspace(api, notify) {
       }
     },
     get emptyRosterAction() {
-      if (!this.data?.setup || this.tab !== 'residents' || this.data.students.some(s => s.stay_id)) return null
-      return this.data.rooms.length ? option('directory', '为学生分床') : option('rooms', '设置楼栋房间')
+      if (!(this.data?.setup || this.data?.head) || this.tab !== 'residents' || this.data.students.some(s => s.stay_id)) return null
+      return this.data.head || this.data.rooms.length ? option('directory', '为学生分床') : option('rooms', '设置楼栋房间')
     },
     get tabs() {
       const d = this.data
@@ -85,12 +121,14 @@ export function workspace(api, notify) {
       const keys = ['residents']
       if (d.operate) keys.push('manage')
       if (d.request && !d.family) keys.push('todo')
+      if (d.leave_summary) keys.push('reasons')
       if (!d.family || d.request) keys.push('records')
       if (d.operate || d.rooms.length) keys.push('rooms')
-      if (d.setup) keys.push('directory')
+      if (d.setup || d.head) keys.push('directory')
       if (!d.family) keys.push('history')
       return keys.map(k => option(k, k === 'todo' ? '待处理 ' + this.pending : labels[k]))
     },
+    get missingReasons() { return this.rows.filter(r => r.leave_reason === "").length },
     get pending() {
       return this.data.records.filter(r => r.actions.length && !r.actions.includes('cancelled')).length
     },
@@ -102,6 +140,8 @@ export function workspace(api, notify) {
       let rows
       if (this.tab === 'rooms') return d.rooms
       if (this.tab === 'history') rows = d.history
+      else if (this.tab === 'reasons') rows = d.records.filter(r =>
+        r.day === d.day && r.kind === 'evening' && r.status === 'on_leave')
       else if (this.tab === 'records') rows = d.records
       else if (this.tab === 'todo') rows = d.records.filter(r => r.actions.length)
       else if (this.tab === 'directory') {
@@ -242,7 +282,12 @@ export function workspace(api, notify) {
           }
           if (row.stay_id && d.request && !d.operate) actions.push('leave')
           if (d.operate && this.tab === 'manage') actions.push('move', 'checkout')
-          if (d.operate && this.tab === 'directory') actions.push('move')
+          if (row.stay_id && d.head) {
+            if (d.records.some(r => r.kind === 'transfer' && r.student_id === row.id && r.status === 'pending')) {
+              badge += ' · 调宿待审批'
+            } else actions.push('transfer')
+          }
+          if ((d.setup || d.head) && this.tab === 'directory') actions.push('move')
         } else if (this.tab === 'rooms') {
           subtitle = '共 ' + row.capacity + ' 床 · 空余 ' + row.free.length + ' 床'
           detail = row.free.length ? '可用床号  ' + row.free.join('、') : (row.capacity ? '已住满' : '未开放学生床位')
@@ -251,8 +296,12 @@ export function workspace(api, notify) {
           detail = row.start.slice(0, 10) + ' 至 ' + (row.end?.slice(0, 10) || '今')
         } else {
           title = [row.name, labels[row.kind]].filter(Boolean).join(' · ')
-          subtitle = row.location + ' · ' + row.day + (row.through ? ' 至 ' + row.through : '')
+          subtitle = [row.classes, row.location].filter(Boolean).join(' · ') + ' · ' + row.day + (row.through ? ' 至 ' + row.through : '')
           detail = [row.note, row.reply && '处理反馈　' + row.reply].filter(Boolean).join(' / ')
+          if (row.kind === 'transfer' && row.applicant) detail = ['申请人 ' + row.applicant, detail].filter(Boolean).join(' · ')
+          if (row.kind === 'evening' && row.status === 'on_leave' && row.leave_reason != null) {
+            detail = row.leave_reason ? '请假理由：' + row.leave_reason : '待班主任补充请假理由'
+          }
           badge = row.reply && row.kind === 'evening' ? labels[row.status] + ' · 已跟进' : labels[row.status]
           warn = row.actions.length > 0
           actions.push(...row.actions)
@@ -269,6 +318,7 @@ export function workspace(api, notify) {
     select(tab) { this.tab = tab; this.openRoomId = null; this.showDetail(); this.limit = 40; this.search = ''; this.room = 0 },
     async load(day) {
       if (this.busy) return
+      this.closeReport()
       this.showNight()
       const current = ++revision
       this.busy = true
@@ -346,20 +396,25 @@ export function workspace(api, notify) {
         pick('building_id', '楼栋', d.buildings)
         add('number', '房间号')
         add('capacity', '床位数（1 至 50）', 'number')
-      } else if (['move', 'checkout'].includes(action)) {
+      } else if (['move', 'checkout', 'transfer'].includes(action)) {
         path = 'moves'
         form = { student_id: row.id, stay_id: row.stay_id }
-        if (action === 'move') {
-          const available = d.rooms.filter(r => r.free.length)
-          if (!available.length) return notify('暂无空床，请先添加房间')
+        if (action === 'transfer') {
+          path = 'transfers'
+          form = { stay_id: row.stay_id }
+        }
+        if (action !== 'checkout') {
+          const available = this.bedRooms.filter(r => r.free.length)
+          if (!available.length) return notify('暂无空床，请联系德育主任')
           pick('room_id', '目标房间', available)
           pick('bed', '床位', [])
+          if (action === 'transfer') add('note', '调宿说明', 'textarea', [], true)
         }
       } else if (verbs[action]) {
         path += '/' + row.id
         method = 'put'
         form.status = action
-        if (action !== 'cancelled') add('reply', '处理反馈', 'textarea', [], action === 'approved')
+        if (action !== 'cancelled') add('reply', action === 'explain' ? '请假理由' : '处理反馈', 'textarea', [], action === 'approved')
       } else {
         form = { day: d.today, kind: action }
         if (action === 'hygiene') {
@@ -374,15 +429,18 @@ export function workspace(api, notify) {
         add('note', '情况说明', 'textarea', [], action === 'hygiene')
       }
       this.dialog = { action, title: action === 'move' && row.stay_id ? '调寝' : verbs[action] || labels[action],
-        context: [row.name, row.location, row.note].filter(Boolean).join(' · '), path: '/dormitory/' + path, method }
+        context: [row.name, row.location, row.day, row.applicant, row.note,
+          action === 'transfer' && '德育主任批准后自动换床',
+          row.kind === 'transfer' && action === 'approved' && '批准后立即换床'].filter(Boolean).join(' · '), path: '/dormitory/' + path, method }
       this.form = form
       this.fields = fields
     },
+    get bedRooms() { return this.data.head ? this.data.free_rooms : this.data.rooms },
     set(key, value) {
       this.form[key] = value
       if (key === 'room_id') {
         this.form.bed = null
-        this.fields.find(f => f.key === 'bed').options = this.data.rooms.find(r => r.id === value).free.map(n => option(n, n + '床'))
+        this.fields.find(f => f.key === 'bed').options = this.bedRooms.find(r => r.id === value).free.map(n => option(n, n + '床'))
       }
     },
     async save() {
@@ -394,8 +452,9 @@ export function workspace(api, notify) {
       try {
         const result = await api[method](path, this.form)
         this.dialog = null
-        notify(action === 'batch' ? '已登记 ' + result.count + ' 人' : '已保存')
-        if (['leave', 'discipline', 'hygiene'].includes(action)) this.select('records')
+        const saved = { transfer: '已提交德育主任审批，原床位保留', explain: '请假理由已汇总' }
+        notify(action === 'batch' ? '已登记 ' + result.count + ' 人' : saved[action] || '已保存')
+        if (['leave', 'discipline', 'hygiene', 'transfer'].includes(action)) this.select('records')
         await this.load(this.data.day)
       } catch { /* 两端已有统一错误提示，保留表单供修正 */ }
       finally { this.saving = false }

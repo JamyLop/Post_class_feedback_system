@@ -9,6 +9,8 @@
           <text class="blue">{{ d.day }} ▾</text>
         </picker>
       </view>
+      <button v-if="!d.family" class="export" :disabled="vm.exportDisabled" :loading="vm.exporting && !vm.report"
+        @click="vm.previewReport(renderReport)">导出出勤表</button>
       <text v-if="d.family && d.request" class="note">住宿请假仅用于查寝登记，课程请假仍按原流程办理。</text>
       <scroll-view scroll-x class="tabs" :show-scrollbar="false">
         <text v-for="t in vm.tabs" :key="t.id" class="tab" :class="{active:vm.tab===t.id}" @click="vm.select(t.id)">{{ t.name }}</text>
@@ -28,6 +30,7 @@
         </view>
         <button v-if="vm.remaining.length" @click="vm.open('batch')">本寝其余正常（{{ vm.remaining.length }} 人）</button>
       </view>
+      <text v-if="vm.tab==='reasons'" class="note">当日晚查请假 {{ vm.rows.length }} 人，待补理由 {{ vm.missingReasons }} 人。理由随出勤表导出。</text>
       <text v-if="vm.tab==='records'" class="note">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</text>
       <text v-if="vm.tab==='residents' && !d.family && d.day!==d.today" class="note">当前名单仅显示所选日期的查寝结果，往期入住请看入住历史。</text>
       <view v-if="vm.tab === 'rooms' && d.setup" class="card">
@@ -80,6 +83,35 @@
       </view>
       <button v-if="!vm.roomView && vm.rows.length > vm.limit" @click="vm.limit+=40">显示更多</button>
     </template>
+    <!-- #ifdef MP-WEIXIN -->
+    <canvas id="attendance-canvas" type="2d" class="attendance-canvas" />
+    <!-- #endif -->
+    <view v-if="vm.report" class="mask" @click="vm.closeReport()">
+      <view class="panel roster" @click.stop>
+        <view class="row">
+          <text class="title">{{ vm.editingNotes ? '编辑班级与备注' : '出勤表预览' }}</text>
+          <button @click="vm.closeReport()">关闭</button>
+        </view>
+        <text class="note">{{ vm.report.day }} · {{ vm.report.footer }}</text>
+        <text class="note">{{ vm.editingNotes ? '班级、老师和备注仅修改本次图片。' : '不受搜索和房间筛选影响，点图可放大。' }}</text>
+        <scroll-view scroll-y class="report-view" :key="vm.editingNotes">
+          <template v-if="vm.editingNotes">
+            <view v-for="(item, i) in vm.report.rows" :key="item.name" class="field">
+              <input v-model="vm.report.rows[i].label" class="control" :maxlength="-1" :placeholder="item.name" />
+              <textarea v-model="vm.report.rows[i].note" class="control" auto-height :maxlength="-1" placeholder="可填写返校时间等" />
+            </view>
+          </template>
+          <image v-else :src="vm.image" mode="widthFix" class="report-image" @click="zoomReport" />
+        </scroll-view>
+        <view class="actions">
+          <button v-if="vm.editingNotes" class="primary" :loading="vm.exporting" @click="vm.previewReport(renderReport)">更新预览</button>
+          <template v-else>
+            <button v-if="!vm.report.summaryOnly" @click="vm.editingNotes = true">编辑班级与备注</button>
+            <button class="primary" :loading="savingImage" :disabled="savingImage" @click="saveReport">保存图片</button>
+          </template>
+        </view>
+      </view>
+    </view>
     <view v-if="roomDetail" class="mask" @click="vm.openRoomId = null">
       <view class="panel roster" @click.stop>
         <view class="row">
@@ -199,12 +231,13 @@
   </view>
 </template>
 <script setup>
-import { computed, reactive } from 'vue'
+import { computed, getCurrentInstance, reactive, ref } from 'vue'
 import { onPullDownRefresh, onShow } from '@dcloudio/uni-app'
 import WorkspaceLink from '../components/WorkspaceLink.vue'
 import LoadState from '../components/LoadState.vue'
 import http from '../utils/request'
 import { workspace } from '../../../frontend/src/dormitory/workspace.js'
+import { drawAttendance } from '../../../frontend/src/dormitory/attendance.js'
 
 const vm = reactive(workspace(http, title => uni.showToast({ title, icon: 'none' })))
 const d = computed(() => vm.data)
@@ -225,7 +258,63 @@ const fields = computed(() => vm.fields.map(f => {
   return { ...f, index: Math.max(index, 0), text: f.options[index]?.name || (f.optional ? '暂不分配' : '请选择') }
 }))
 function cancel() { if (!vm.saving) vm.dialog = null }
-onShow(() => { if (!vm.dialog) vm.load(d.value?.day) })
+const owner = getCurrentInstance().proxy
+const savingImage = ref(false)
+async function renderReport(report) {
+  // #ifdef H5
+  const element = document.createElement('canvas')
+  drawAttendance(element, report)
+  return element.toDataURL('image/png')
+  // #endif
+  // #ifdef MP-WEIXIN
+  const canvas = await new Promise(resolve => {
+    uni.createSelectorQuery().in(owner).select('#attendance-canvas').fields({ node: true })
+      .exec(result => resolve(result[0]?.node))
+  })
+  if (!canvas) throw new Error('画布未就绪')
+  try {
+    drawAttendance(canvas, report)
+    return await new Promise((resolve, reject) => {
+      wx.canvasToTempFilePath({
+        canvas, fileType: 'png', width: canvas.width, height: canvas.height,
+        destWidth: canvas.width, destHeight: canvas.height,
+        success: result => resolve(result.tempFilePath), fail: reject,
+      })
+    })
+  } finally {
+    canvas.width = canvas.height = 1
+  }
+  // #endif
+}
+function zoomReport() {
+  uni.previewImage({ current: vm.image, urls: [vm.image] })
+}
+async function saveReport() {
+  // #ifdef H5
+  const link = document.createElement('a')
+  link.href = vm.image
+  link.download = vm.report.filename
+  link.click()
+  // #endif
+  // #ifdef MP-WEIXIN
+  if (savingImage.value) return
+  savingImage.value = true
+  try {
+    await uni.saveImageToPhotosAlbum({ filePath: vm.image })
+    uni.showToast({ title: '已保存到相册' })
+  } catch (error) {
+    if (/auth|denied|permission/i.test(error.errMsg || '')) {
+      uni.showModal({ title: '需要相册权限', content: '请允许保存到相册后再试。', confirmText: '去设置',
+        success: res => { if (res.confirm) uni.openSetting() } })
+    } else {
+      uni.showToast({ title: '保存失败，可点图后长按保存', icon: 'none' })
+    }
+  } finally {
+    savingImage.value = false
+  }
+  // #endif
+}
+onShow(() => { if (!vm.dialog && !vm.report) vm.load(d.value?.day) })
 onPullDownRefresh(async () => { await vm.load(d.value?.day); uni.stopPullDownRefresh() })
 </script>
 <style scoped>
@@ -266,6 +355,11 @@ button::after { border: none; }
 .check-buttons button.marked { background: #087a52; color: white; }
 .check-buttons .leave.marked { background: #aa5706; }
 .primary { background: var(--mp-primary); color: white; }
+.export { margin-bottom: 12rpx; font-weight: 600; }
+.attendance-canvas { position: fixed; top: 0; left: -10px; width: 1px; height: 1px; pointer-events: none; }
+.report-view { max-height: 48vh; margin-top: 24rpx; }
+.report-image { display: block; width: 100%; }
+.roster .actions button { flex: 1; }
 .danger { color: #b53838; background: #fff4f4; }
 .empty { text-align: center; padding: 80rpx 20rpx; color: var(--mp-muted); }
 .mask { position: fixed; inset: 0; background: rgba(12,28,56,.4); z-index: 20; display: flex; align-items: flex-end; }
