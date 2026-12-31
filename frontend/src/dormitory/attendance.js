@@ -10,7 +10,7 @@ function countNotes(row) {
 export function attendanceReport(data, today) {
   const [, month, day] = data.day.split('-').map(Number)
   const shift = data.kind === 'noon' ? '午查' : '晚查'
-  const title = '易飞特全日制' + month + '月' + day + '日' + (data.kind === 'noon' ? shift : '') + '出勤表'
+  const title = '易飞特菁英全日制' + month + '月' + day + '日' + (data.kind === 'noon' ? shift : '') + '出勤表'
   // 兼容仍只提供宿管合计的旧服务端。
   if (data.summary_only) {
     return { title, day: data.day, footer: data.scope + shift, summaryOnly: true,
@@ -34,7 +34,7 @@ export function attendanceReport(data, today) {
   let footer = data.scope + shift + ' · 实到含晚到'
   if (data.day !== today && data.include_day) footer += ' · 走读按现有登记'
   return { title, day: data.day, footer, rows, total, editable: !data.counts_only,
-    filename: '易飞特全日制' + shift + '出勤表-' + data.day + '.png' }
+    filename: '易飞特菁英全日制' + shift + '出勤表-' + data.day + '.png' }
 }
 
 // 两端共用同一幅画布的布局。先测量完整班名、教师和备注，再逐行定高。

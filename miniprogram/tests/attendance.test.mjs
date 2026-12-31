@@ -16,7 +16,8 @@ const sample = {
 
 test('按样表汇总，晚到不重复增减实到，图片保留多位老师及长备注', () => {
   const report = attendanceReport(sample, '2026-12-29')
-  assert.equal(report.title, '易飞特全日制12月28日出勤表')
+  assert.equal(report.title, '易飞特菁英全日制12月28日出勤表')
+  assert.equal(report.filename, '易飞特菁英全日制晚查出勤表-2026-12-28.png')
   assert.match(report.footer, /走读按现有登记/)
   assert.deepEqual(report.total, {
     label: '总计', expected: 109, actual: 99, day: 5, late: 1, leave: 5, absent: 0, unchecked: 0, note: '',
