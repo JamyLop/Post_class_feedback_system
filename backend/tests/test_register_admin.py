@@ -62,7 +62,7 @@ def test_dorm_invite_registration_and_building_scope(client, auth, seed_users):
     for name, student in (("东楼", "student1"), ("西楼", "student2")):
         building = client.post(f"{base}/buildings", headers=admin, json={"name": name}).json()
         buildings[name] = building["id"]
-        room = {"building_id": building["id"], "number": "101", "capacity": 2}
+        room = {"building_id": building["id"], "number": "101"}
         room_id = client.post(f"{base}/rooms", headers=admin, json=room).json()["id"]
         move = {"room_id": room_id, "student_id": seed_users[student], "bed": 1}
         assert client.post(f"{base}/moves", headers=admin, json=move).status_code == 200

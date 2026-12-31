@@ -2,7 +2,8 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import ARRAY, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text
+from sqlalchemy import ARRAY, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -19,17 +20,31 @@ class DormBuilding(TimestampMixin, Base):
 
 class DormRoom(TimestampMixin, Base):
     __tablename__ = "dorm_rooms"
-    __table_args__ = (UniqueConstraint("building_id", "number", name="uq_dorm_room"),)
+    __table_args__ = (
+        UniqueConstraint("building_id", "number", name="uq_dorm_room"),
+        CheckConstraint("capacity = 4", name="ck_dorm_room_four_beds"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     building_id: Mapped[int] = mapped_column(ForeignKey("dorm_buildings.id"))
     number: Mapped[str] = mapped_column(String(12))
-    capacity: Mapped[int]
-    # NULL 表示常规的连续编号，空数组表示未开放学生床位。
+    # 总床位包含预留床。导入名单时不能用可分配床号的数量代替总数。
+    capacity: Mapped[int] = mapped_column(default=4)
+    # 学生可用床号，NULL 表示全部开放，空数组表示未开放学生床位。
     bed_numbers: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))
+    # 原名单是称呼字符串。新分床另存账号和入住标识，不按同名推断身份。
+    staff_beds: Mapped[dict[str, str | dict] | None] = mapped_column(JSONB)
+
+    def staff_slots(self):
+        for key, entry in (self.staff_beds or {}).items():
+            if isinstance(entry, str):
+                entry = {"name": entry, "ref": "legacy:" + entry, "staff_id": None}
+            yield {"bed": int(key), **entry}
 
     def student_beds(self) -> list[int]:
-        return list(range(1, self.capacity + 1)) if self.bed_numbers is None else self.bed_numbers.copy()
+        beds = self.bed_numbers if self.bed_numbers is not None else range(1, self.capacity + 1)
+        staff = self.staff_beds or {}
+        return [n for n in beds if 1 <= n <= self.capacity and str(n) not in staff]
 
 
 class DormStay(TimestampMixin, Base):

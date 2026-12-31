@@ -3,7 +3,7 @@
     <header class="bar">
       <div>
         <h1>{{ d?.family ? '住宿服务' : '宿舍管理' }}</h1>
-        <p v-if="d && !d.family">在住 {{ count }} 人<span v-if="d.rooms.length">　{{ d.rooms.length }} 间房　空床 {{ free }} 张</span></p>
+        <p v-if="d && !d.family">在住学生 {{ count }} 人<span v-if="d.rooms.length">　{{ d.rooms.length }} 间房　空床 {{ free }} 张</span></p>
         <p v-else-if="d?.request">住宿请假仅用于查寝登记，校内课程请假仍按原流程办理。</p>
       </div>
       <div class="tools">
@@ -41,12 +41,13 @@
         </div>
         <el-button v-if="vm.remaining.length" type="primary" plain size="small" @click="vm.open('batch')">本寝其余正常（{{ vm.remaining.length }} 人）</el-button>
       </div>
-      <template v-if="vm.tab === 'rooms' && d.setup">
+      <template v-if="vm.tab === 'rooms' && d.operate">
         <div class="tools">
-          <el-button type="primary" @click="vm.open('building')">新增楼栋</el-button>
-          <el-button :disabled="!d.buildings.length" @click="vm.open('room')">新增房间</el-button>
+          <el-button type="primary" :loading="vm.loadingStaff" @click="vm.openStaff('assign')">教职工分床</el-button>
+          <el-button v-if="d.setup" @click="vm.open('building')">新增楼栋</el-button>
+          <el-button v-if="d.setup" :disabled="!d.buildings.length" @click="vm.open('room')">新增房间</el-button>
         </div>
-        <div class="building" v-for="b in vm.buildings" :key="b.id">
+        <div class="building" v-for="b in d.setup ? vm.buildings : []" :key="b.id">
           <strong>{{ b.name }}</strong>　{{ b.manager }}　<el-button link type="primary" @click="vm.open('manager', b)">分配宿管</el-button>
         </div>
       </template>
@@ -54,15 +55,17 @@
       <p v-if="vm.tab === 'records'" class="hint">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</p>
       <p v-if="vm.tab === 'residents' && !d.family && d.day !== d.today" class="hint">按当前名单查阅所选日期。往期入住与退宿请看入住历史。</p>
       <section v-for="floor in floors" :key="floor.name" class="floor">
-        <h2>{{ floor.name }}<small>在住 {{ floor.rooms.length }} 间 · {{ floor.total }} 人</small></h2>
+        <h2>{{ floor.name }}<small>{{ floor.rooms.length }} 间 · 学生 {{ floor.total }} 人</small></h2>
         <div class="room-grid">
           <button v-for="room in floor.rooms" :key="room.id" type="button" class="room-tile"
             aria-haspopup="dialog" @click="vm.openRoomId = room.id">
             <span class="room-number">{{ room.number }} 宿舍<span aria-hidden="true">›</span></span>
-            <span class="room-count">{{ room.total }} 人
-              <span v-if="room.unchecked">未查 {{ room.unchecked }}</span>
+            <span class="room-count">学生 {{ room.total }} 人
+              <span v-if="!room.total">{{ room.staffCount ? '免查' : '空房' }}</span>
+              <span v-else-if="room.unchecked">未查 {{ room.unchecked }}</span>
               <span v-else class="complete">已查完</span>
             </span>
+            <span v-if="room.staffCount" class="hint">教职工 {{ room.staffCount }} 人 · 免查</span>
             <span v-if="room.leave || room.abnormal" class="room-flags">
               <span v-if="room.leave">请假 {{ room.leave }}</span>
               <span v-if="room.abnormal">异常 {{ room.abnormal }}</span>
@@ -79,11 +82,23 @@
         <el-button v-if="item.canViewNight" link type="primary" @click="vm.showNight(item.row)">就寝历史</el-button>
         <el-tag v-if="item.badge && !item.quick" :type="item.warn ? 'warning' : 'info'" effect="light">{{ item.badge }}</el-tag>
         <div v-if="item.actions.length" class="tools">
+          <el-button v-if="vm.tab === 'rooms' && d.operate && item.row.free.length" link type="primary"
+            @click="vm.openStaff('assign', item.row)">教职工分床</el-button>
           <el-button v-for="a in item.actions" :key="a.id" :type="a.id === 'checkout' ? 'danger' : 'primary'"
             link size="small" @click="vm.open(a.id, item.row)">{{ a.name }}</el-button>
         </div>
+        <template v-if="vm.tab === 'rooms' && d.operate">
+          <div v-for="slot in item.row.staff_slots" :key="slot.bed" class="staff-slot">
+            <span><strong>{{ slot.bed }}床　{{ slot.name }}</strong> · 教职工免查</span>
+            <div class="tools">
+              <el-button v-if="!slot.staff_id" link type="primary" @click="vm.openStaff('bind', item.row, slot)">关联账号</el-button>
+              <el-button link type="primary" @click="vm.openStaff('move', item.row, slot)">调寝</el-button>
+              <el-button link type="danger" @click="vm.openStaff('checkout', item.row, slot)">退宿</el-button>
+            </div>
+          </div>
+        </template>
       </article>
-      <el-empty v-if="!vm.rows.length" :description="empty">
+      <el-empty v-if="!vm.rows.length && !floors.length" :description="empty">
         <el-button v-if="vm.emptyRosterAction" type="primary" @click="vm.select(vm.emptyRosterAction.id)">
           {{ vm.emptyRosterAction.name }}
         </el-button>
@@ -116,17 +131,17 @@
       append-to-body destroy-on-close @update:model-value="vm.openRoomId = null">
       <template v-if="roomDetail">
         <div class="room-summary" aria-live="polite">
-          {{ roomDetail.day }} {{ vm.shiftLabel }} · {{ roomDetail.members.length }} 人 ·
-          {{ roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}
+          {{ roomDetail.day }} {{ vm.shiftLabel }} · 学生 {{ roomDetail.members.length }} 人 ·
+          {{ !roomDetail.members.length ? '无需查寝' : roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}
         </div>
         <div class="room-members">
-          <article v-for="item in roomDetail.members" :key="item.row.stay_id" class="line member" :class="{ match: item.match }">
+          <article v-for="item in roomDetail.beds" :key="item.bed" class="line member" :class="{ match: item.match }">
             <div class="person">
               <strong>{{ item.bed }} 床　{{ item.row.name }}</strong>
-              <p>{{ item.row.classes || '未填班级' }}</p>
+              <p v-if="!item.nonStudent">{{ item.row.classes || '未填班级' }}</p>
               <p v-if="item.detail">{{ item.detail }}</p>
             </div>
-            <el-button link type="primary" @click="vm.showNight(item.row)">就寝历史</el-button>
+            <el-button v-if="!item.nonStudent" link type="primary" @click="vm.showNight(item.row)">就寝历史</el-button>
             <div v-if="item.quick" class="tools check-buttons">
               <el-button v-for="a in item.actions" :key="a.id" :type="a.id === 'present' ? 'primary' : 'warning'"
                 :plain="item.row.marks[vm.shift] !== a.id" :aria-pressed="item.row.marks[vm.shift] === a.id"
@@ -134,7 +149,7 @@
                 @click="vm.check(item.row, a.id)">{{ item.row.marks[vm.shift] === a.id ? '✓ ' : '' }}{{ a.name }}</el-button>
             </div>
             <template v-else>
-              <el-tag :type="item.warn ? 'warning' : 'info'">{{ item.badge }}</el-tag>
+              <el-tag v-if="item.badge" :type="item.warn ? 'warning' : 'info'">{{ item.badge }}</el-tag>
               <el-button v-for="a in item.actions" :key="a.id" link type="primary" @click="vm.open(a.id, item.row)">
                 {{ a.name }}
               </el-button>
@@ -219,7 +234,7 @@
         </el-form>
       </template>
       <template #footer><el-button @click="close">取消</el-button>
-        <el-button type="primary" :loading="vm.saving" @click="vm.save()">确认{{ vm.dialog?.title }}</el-button>
+        <el-button :type="vm.form.action === 'checkout' ? 'danger' : 'primary'" :loading="vm.saving" @click="vm.save()">确认{{ vm.dialog?.title }}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -306,6 +321,8 @@ h1 { font-size: 24px; line-height: 1.4; margin: 0; }
 p, .detail { font-size: 13px; line-height: 1.65; margin: 5px 0 0; color: #61718a; }
 .tools { gap: 9px; }
 .tools .el-button { margin: 0; }
+.staff-slot { flex: 1 0 100%; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-radius: 8px; background: #f4f7fb; color: #536b88; font-size: 13px; }
+.staff-slot strong { color: #24364c; font-size: 14px; }
 .sheet { background: white; padding: 6px 24px 22px; border-radius: 12px; border: 1px solid #e2e9f3; }
 .filters { margin: 5px 0 16px; }
 .filters .el-input { width: 220px; }

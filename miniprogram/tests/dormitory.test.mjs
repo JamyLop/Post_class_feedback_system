@@ -28,7 +28,8 @@ test('校长和德育主任共用宿舍管理入口，可从空名单建楼建�
   vm.open('room')
   vm.set('building_id', 2)
   vm.set('number', '201')
-  vm.set('capacity', 4)
+  assert.deepEqual(vm.fields.map(f => f.key), ['building_id', 'number'])
+  assert.match(vm.dialog.context, /每间 4 个床位/)
   await vm.save()
   vm.open('manager', vm.buildings[0])
   assert.equal(vm.fields[0].options[1].id, 9)
@@ -41,6 +42,12 @@ test('校长和德育主任共用宿舍管理入口，可从空名单建楼建�
   ])
   data.rooms.push({ id: 3, name: '南楼 201', capacity: 4, free: [1, 2, 3, 4] })
   assert.deepEqual(vm.visible[0].actions.map(a => a.id), ['hygiene'])
+  assert.equal(vm.visible[0].subtitle, '共 4 床 · 空余 4 床')
+  Object.assign(data.rooms[0], { free: [2], reserved: [3, 4] })
+  assert.equal(vm.visible[0].subtitle, '共 4 床 · 空余 1 床')
+  assert.match(vm.visible[0].detail, /可用床号 +2 · 预留床号 +3、4/)
+  data.rooms[0].free = []
+  assert.match(vm.visible[0].detail, /暂无可分配床位/)
   vm.select('residents')
   assert.equal(vm.emptyRosterAction.id, 'directory')
   data.students.push({id: 1, name: '演示', number: '001'})
@@ -83,6 +90,87 @@ test('住宿名单按楼栋和房间分组，搜索后仍按床号列出本寝�
   vm.openRoomId = room.id
   assert.deepEqual(vm.floors, [])
   assert.equal(vm.roomDetail, null)
+})
+
+test('教职工和预留床在宿舍详情按床号展示，不增加应查人数和批量点到名单', () => {
+  const vm = workspace()
+  const day = '2026-12-31'
+  const rooms = ['201', '208'].map((room_number, i) => ({
+    id: i + 1, building_name: '东楼', room_number, name: '东楼 ' + room_number, capacity: 4,
+    free: i ? [] : [3], staff_beds: i ? {1: '宿管'} : {2: '示例老师'}, reserved: i ? [2, 3, 4] : [4],
+  }))
+  vm.data = { rooms, today: day, day, operate: true, records: [], students: [
+    { id: 9, stay_id: 7, room_id: 1, room_number: '201', building_name: '东楼', bed: 1, name: '学生', marks: {noon: 'present'} },
+  ] }
+  assert.deepEqual(vm.floors[0].rooms.map(r => [r.total, r.staffCount, r.unchecked]), [[1,1,1], [0,1,0]])
+  vm.openRoomId = 1
+  assert.deepEqual(vm.roomDetail.beds.map(b => b.row.name), ['学生', '示例老师', '空床', '预留床位'])
+  assert.ok(vm.roomDetail.beds.slice(1).every(b => b.nonStudent && !b.quick && !b.actions.length))
+  assert.equal(vm.roomDetail.unchecked, 1)
+  vm.shift = 'noon'
+  assert.equal(vm.roomDetail.unchecked, 0)
+  vm.search = '宿管'
+  assert.equal(vm.floors[0].rooms.length, 1)
+  vm.openRoomId = 2
+  assert.equal(vm.roomDetail.members.length, 0)
+  assert.equal(vm.roomDetail.unchecked, 0)
+  assert.deepEqual(vm.roomDetail.beds.map(b => b.row.name), ['宿管', '预留床位', '预留床位', '预留床位'])
+  vm.select('manage')
+  vm.room = 1
+  vm.shift = 'evening'
+  assert.deepEqual(vm.remaining.map(s => s.stay_id), [7])
+  vm.room = 2
+  assert.deepEqual(vm.remaining, [])
+})
+
+test('宿管分床仅选空床，切换房间清除床号，关联、调寝、退宿均校验原床', async () => {
+  const slot = { bed: 2, name: '宿管', staff_id: null, ref: 'legacy:宿管' }
+  const rooms = [
+    { id: 3, name: '东楼 101', free: [1, 4], staff_slots: [slot] },
+    { id: 4, name: '东楼 102', free: [3] },
+    { id: 5, name: '东楼 103', free: [] },
+  ]
+  const data = { operate: true, setup: false, day: '2026-12-31', rooms, students: [], records: [] }
+  const log = [], messages = []
+  const vm = workspace({
+    get: async url => url.endsWith('/staff-options') ? [{id: 9, name: '王老师', role: '班主任'}] : data,
+    post: async (url, body) => { log.push([url, {...body}]); return {id: 3} },
+  }, msg => messages.push(msg))
+  await vm.load()
+  vm.select('rooms')
+  await vm.openStaff('assign', rooms[0])
+  assert.equal(vm.form.room_id, 3)
+  assert.equal(vm.fields[0].options[0].name, '王老师 · 班主任')
+  assert.deepEqual(vm.fields[1].options.map(o => o.id), [3, 4])
+  assert.deepEqual(vm.fields[2].options.map(o => o.id), [1, 4])
+  vm.set('staff_id', 9)
+  vm.set('bed', 4)
+  vm.set('room_id', 4)
+  assert.equal(vm.form.bed, null)
+  await vm.save()
+  assert.equal(log.length, 0)
+  vm.set('bed', 3)
+  await vm.save()
+  assert.deepEqual(log[0], ['/dormitory/staff-beds', { action: 'assign', room_id: 4, bed: 3, staff_id: 9 }])
+  assert.equal(messages.at(-1), '教职工已分床')
+  const source = {source_room_id: 3, source_bed: 2, previous: slot.ref}
+  await vm.openStaff('bind', rooms[0], slot)
+  vm.set('staff_id', 9)
+  await vm.save()
+  assert.deepEqual(log[1][1], {action: 'bind', ...source, staff_id: 9})
+  await vm.openStaff('move', rooms[0], slot)
+  vm.set('room_id', 3)
+  vm.set('bed', 1)
+  await vm.save()
+  assert.deepEqual(log[2][1], {action: 'move', ...source, room_id: 3, bed: 1})
+  await vm.openStaff('checkout', rooms[0], slot)
+  assert.match(vm.dialog.context, /东楼 101 · 2床 · 宿管/)
+  assert.deepEqual(vm.fields, [])
+  await vm.save()
+  assert.deepEqual(log[3][1], {action: 'checkout', ...source})
+  data.operate = false
+  await vm.openStaff('assign')
+  assert.equal(vm.dialog, null)
 })
 
 test('弹窗从旧版床位文本读取房号，登记和更正后刷新进度，历史日期只读', async () => {

@@ -48,7 +48,7 @@ def campus(client, db, seed_users, auth):
 
     for i in (1, 2):
         bid = call("admin", "buildings", name=f"{i}号楼", manager_id=ids[f"dorm{i}"])["id"]
-        rid = call("admin", "rooms", building_id=bid, number="101", capacity=2)["id"]
+        rid = call("admin", "rooms", building_id=bid, number="101")["id"]
         ids[f"room{i}"] = rid
         ids[f"stay{i}"] = call("admin", "moves", student_id=ids[f"student{i}"], room_id=rid, bed=1)["id"]
     return call, ids, today.isoformat()
@@ -101,6 +101,109 @@ def test_deyu_has_same_dormitory_permissions_as_admin(campus, client, auth, db):
     assert db.get(DormStay, moved).ended_at is not None
 
 
+def test_rooms_have_four_beds(campus):
+    call, ids, _ = campus
+    overview = call("admin")
+    room = next(r for r in overview["rooms"] if r["id"] == ids["room1"])
+    assert room["capacity"] == 4 and room["free"] == [2, 3, 4]
+    bid = overview["buildings"][0]["id"]
+    for size in (1, 2, 3, 5):
+        call("admin", "rooms", 422, building_id=bid, number="102", capacity=size)
+    rid = call("admin", "rooms", building_id=bid, number="102", capacity="4")["id"]
+    assert next(r["free"] for r in call("teacher1", "free-beds") if r["id"] == rid) == [1, 2, 3, 4]
+
+
+def test_staff_beds_excluded_from_students_and_checks(campus, db):
+    call, ids, day = campus
+    room = db.get(DormRoom, ids["room1"])
+    room.staff_beds = {"2": "示例老师"}
+    closed = DormRoom(building_id=room.building_id, number="208", bed_numbers=[], staff_beds={"1": "宿管"})
+    db.add(closed)
+    db.commit()
+    manager = call("dorm1")
+    rooms = {r["id"]: r for r in manager["rooms"]}
+    assert rooms[room.id]["staff_beds"] == {"2": "示例老师"}
+    assert rooms[room.id]["free"] == [3, 4] and not rooms[room.id]["reserved"]
+    assert rooms[closed.id]["reserved"] == [2, 3, 4] and not rooms[closed.id]["free"]
+    assert [s["id"] for s in manager["students"]] == [ids["student1"]]
+    for who in ("parent1", "student1", "teacher1", "dorm2"):
+        assert "示例老师" not in str(call(who))
+    free = {r["id"]: r["free"] for r in call("teacher1", "free-beds")}
+    assert free[room.id] == [3, 4] and closed.id not in free
+    call("admin", "moves", 422, student_id=ids["student3"], room_id=room.id, bed=2)
+    for kind in ("noon", "evening"):
+        path = f"attendance?day={day}&kind={kind}"
+        row, = call("dorm1", path)["rows"]
+        assert row["expected"] == row["unchecked"] == 1
+        result = call("dorm1", "room-checks", room_id=room.id, kind=kind, day=day, stay_ids=[ids["stay1"]])
+        assert result["count"] == 1
+        row, = call("dorm1", path)["rows"]
+        assert row["actual"] == 1 and row["unchecked"] == 0
+
+
+def test_staff_assign_move_checkout_and_attendance(campus, db):
+    call, ids, day = campus
+    r1, r2 = ids["room1"], ids["room2"]
+    body = dict(action="assign", room_id=r1, bed=2, staff_id=ids["teacher1"])
+    before = [call("admin", f"attendance?day={day}&kind={k}") for k in ("noon", "evening")]
+    for who in ("teacher1", "subject", "student1", "parent1"):
+        call(who, "staff-options", 403)
+        call(who, "staff-beds", 403, **body)
+    options = call("dorm1", "staff-options")
+    assert all(set(o) == {"id", "name", "role"} for o in options)
+    assert {ids["teacher1"], ids["subject"], ids["dorm2"]} <= {o["id"] for o in options}
+    for who in ("student1", "parent1"):
+        call("admin", "staff-beds", 422, **{**body, "staff_id": ids[who]})
+    call("dorm2", "staff-beds", 403, **body)
+    call("dorm1", "staff-beds", 409, **{**body, "bed": 1})
+    call("dorm1", "staff-beds", **body)
+    assert ids["teacher1"] not in {o["id"] for o in call("deyu1", "staff-options")}
+    call("admin", "staff-beds", 409, **{**body, "room_id": r2})
+    call("admin", "staff-beds", 409, **{**body, "staff_id": ids["teacher2"]})
+    call("admin", "moves", 422, student_id=ids["student3"], room_id=r1, bed=2)
+    room, = call("dorm1")["rooms"]
+    assert room["free"] == [3, 4] and room["staff_beds"] == {"2": "王老师"}
+    assert next(r for r in call("teacher1", "free-beds") if r["id"] == r1)["free"] == [3, 4]
+    assert before == [call("admin", f"attendance?day={day}&kind={k}") for k in ("noon", "evening")]
+    ref = room["staff_slots"][0]["ref"]
+    source = dict(source_room_id=r1, source_bed=2, previous=ref)
+    move = dict(action="move", **source, room_id=r2, bed=3)
+    for who in ("dorm1", "dorm2"):
+        call(who, "staff-beds", 403, **move)
+    call("admin", "staff-beds", 409, **{**move, "bed": 1})
+    assert call("dorm1")["rooms"][0]["staff_beds"] == {"2": "王老师"}
+    call("deyu1", "staff-beds", **move)
+    assert call("dorm1")["rooms"][0]["free"] == [2, 3, 4]
+    slot, = call("dorm2")["rooms"][0]["staff_slots"]
+    assert slot["staff_id"] == ids["teacher1"] and slot["bed"] == 3
+    call("admin", "staff-beds", 409, action="checkout", **source)
+    call("dorm2", "staff-beds", action="checkout", source_room_id=r2, source_bed=3, previous=slot["ref"])
+    assert call("dorm2")["rooms"][0]["free"] == [2, 3, 4]
+    call("admin", "staff-beds", **body)
+    call("admin", "staff-beds", 409, action="checkout", **source)
+    assert db.query(DormStay).count() == 2 and db.query(DormRecord).count() == 0
+
+
+def test_legacy_staff_link_and_release(campus, db):
+    call, ids, _ = campus
+    room = db.get(DormRoom, ids["room1"])
+    room.staff_beds = {"2": "老师", "4": "宿管"}
+    room.bed_numbers = [1, 3]
+    db.commit()
+    slot, other = call("dorm1")["rooms"][0]["staff_slots"]
+    assert slot["staff_id"] is None and other["name"] == "宿管"
+    bind = dict(action="bind", source_room_id=room.id, source_bed=2, previous=slot["ref"], staff_id=ids["subject"])
+    call("dorm1", "staff-beds", **bind)
+    call("admin", "staff-beds", 409, **bind)
+    slot, other = call("dorm1")["rooms"][0]["staff_slots"]
+    assert slot["staff_id"] == ids["subject"]
+    call("dorm1", "staff-beds", action="move", source_room_id=room.id, source_bed=2,
+         previous=slot["ref"], room_id=room.id, bed=3)
+    call("dorm1", "staff-beds", action="checkout", source_room_id=room.id, source_bed=4, previous=other["ref"])
+    current, = call("dorm1")["rooms"]
+    assert current["free"] == [2, 4] and current["staff_beds"] == {"3": "subject"}
+
+
 def test_scope_and_move(campus, db, client, auth):
     call, ids, _ = campus
     for who in ("teacher1", "student1", "parent1", "dorm1"):
@@ -111,7 +214,7 @@ def test_scope_and_move(campus, db, client, auth):
     assert client.get("/api/users?role=student", headers=auth("dorm1")).status_code == 403
     call("subject", code=403)
     call("teacher1", "moves", 403, student_id=ids["student1"])
-    call("admin", "moves", 422, student_id=ids["student3"], room_id=ids["room1"], bed=3)
+    call("admin", "moves", 422, student_id=ids["student3"], room_id=ids["room1"], bed=5)
     call("admin", "moves", 409, student_id=ids["student3"], room_id=ids["room1"], bed=1)
     move = {"student_id": ids["student1"], "stay_id": ids["stay1"]}
     call("admin", "moves", 409, **move, room_id=ids["room2"], bed=1)
@@ -135,10 +238,13 @@ def test_roster_beds_and_class_labels(campus, db):
     room.bed_numbers = [1, 4]
     db.get(DormStay, ids["stay1"]).roster_class = "原表班级"
     db.get(DormStay, ids["stay2"]).roster_class = "外部班级"
-    closed = DormRoom(building_id=room.building_id, number="102", capacity=0, bed_numbers=[])
+    closed = DormRoom(building_id=room.building_id, number="102", bed_numbers=[])
     db.add(closed)
     db.commit()
     view = call("admin")
+    assert all(r["capacity"] == 4 for r in view["rooms"])
+    reserved = {r["id"]: r["reserved"] for r in view["rooms"]}
+    assert reserved[room.id] == [2, 3] and reserved[closed.id] == [1, 2, 3, 4]
     free = {r["id"]: r["free"] for r in view["rooms"]}
     assert free[room.id] == [4] and free[closed.id] == []
     labels = {s["id"]: s["classes"] for s in view["students"]}

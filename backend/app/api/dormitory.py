@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Literal, get_args
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,10 +29,13 @@ from app.models.dormitory import (
 from app.services.dorm_beds import available_rooms, check_target, sync_profiles
 from app.models.user import (
     ROLE_ADMIN,
+    ROLE_CONSULTANT,
     ROLE_DEYU_DIRECTOR,
     ROLE_DORM,
+    ROLE_LABELS,
     ROLE_PARENT,
     ROLE_STUDENT,
+    ROLE_SUBJECT_TEACHER,
     ROLE_TEACHER,
     USER_STATUS_ACTIVE,
     User,
@@ -45,6 +49,7 @@ router = APIRouter(prefix="/dormitory", tags=["住宿管理"])
 DORM_ADMIN_ROLES = [ROLE_ADMIN, ROLE_DEYU_DIRECTOR]
 DORM_OPERATOR_ROLES = [*DORM_ADMIN_ROLES, ROLE_DORM]
 DORM_STAFF_ROLES = [*DORM_OPERATOR_ROLES, ROLE_TEACHER]
+RESIDENT_STAFF_ROLES = [*DORM_STAFF_ROLES, ROLE_CONSULTANT, ROLE_SUBJECT_TEACHER]
 Database = Annotated[Session, Depends(get_db)]
 families = (ROLE_STUDENT, ROLE_PARENT)
 DormAdmin = Annotated[User, Depends(require_roles(DORM_ADMIN_ROLES))]
@@ -65,7 +70,8 @@ class BuildingForm(Form):
 class RoomForm(Form):
     building_id: int
     number: str = Field(min_length=1, max_length=12)
-    capacity: int = Field(ge=1, le=50)
+    # 旧版客户端仍会提交床位数字符串。
+    capacity: int = Field(default=4, ge=4, le=4)
 
 
 class Move(Form):
@@ -74,6 +80,35 @@ class Move(Form):
     stay_id: int | None = None
     room_id: int | None = None
     bed: int | None = Field(None, ge=1)
+
+
+class StaffTarget(Form):
+    room_id: int
+    bed: int = Field(ge=1, le=4)
+
+
+class StaffSource(Form):
+    source_room_id: int
+    source_bed: int = Field(ge=1, le=4)
+    previous: str = Field(min_length=1, max_length=160)
+
+
+class StaffAssign(StaffTarget):
+    action: Literal["assign"]
+    staff_id: int
+
+
+class StaffBind(StaffSource):
+    action: Literal["bind"]
+    staff_id: int
+
+
+class StaffMove(StaffSource, StaffTarget):
+    action: Literal["move"]
+
+
+class StaffCheckout(StaffSource):
+    action: Literal["checkout"]
 
 
 class Transfer(Form):
@@ -263,6 +298,87 @@ def request_transfer(body: Transfer, db: Database, user: Annotated[User, Depends
 def rooms_for(db, user):
     q = db.query(Room).join(Building)
     return q.filter(Building.manager_id == user.id) if user.role == ROLE_DORM else q
+
+
+def staff_directory(db):
+    return db.query(User).filter(User.role.in_(RESIDENT_STAFF_ROLES), User.status == USER_STATUS_ACTIVE)
+
+
+def assigned_staff(db):
+    for (beds,) in db.query(Room.staff_beds).filter(Room.staff_beds.isnot(None)):
+        # 旧数据中既有 SQL NULL 也有 JSON null。
+        for entry in (beds or {}).values():
+            if isinstance(entry, dict) and entry.get("staff_id"):
+                yield entry["staff_id"]
+
+
+@router.get("/staff-options")
+def staff_options(db: Database, user: Operator):
+    require(rooms_for(db, user).first(), "暂无可管理的宿舍")
+    # 只在分床时读取姓名与角色，不返回手机号、学籍或其他楼栋的床号。
+    assigned = set(assigned_staff(db))
+    return [
+        {"id": u.id, "name": u.name, "role": ROLE_LABELS[u.role]}
+        for u in staff_directory(db).with_entities(User.id, User.name, User.role).order_by(User.name, User.id)
+        if u.id not in assigned
+    ]
+
+
+@router.post("/staff-beds")
+def change_staff_bed(body: StaffAssign | StaffMove | StaffCheckout | StaffBind, db: Database, user: Operator):
+    source = isinstance(body, StaffSource)
+    target = isinstance(body, StaffTarget)
+    room_ids = set()
+    if source:
+        room_ids.add(body.source_room_id)
+    if target:
+        room_ids.add(body.room_id)
+    # 同一账号在不同楼栋同时分床时先串行校验账号，再以固定顺序锁定房间。
+    staff = None
+    if isinstance(body, (StaffAssign, StaffBind)):
+        staff = staff_directory(db).filter(User.id == body.staff_id).with_for_update().first()
+        require(staff, "请选择有效的教职工账号", 422)
+    rooms = {
+        r.id: r for r in rooms_for(db, user).filter(Room.id.in_(room_ids)).order_by(Room.id).with_for_update()
+    }
+    require(set(rooms) == room_ids, "房间不在管理范围内")
+    old = None
+    if source:
+        origin = rooms[body.source_room_id]
+        old = next((s for s in origin.staff_slots() if s["bed"] == body.source_bed), None)
+        require(old and old["ref"] == body.previous, "教职工床位已变化，请刷新后重试", 409)
+        if isinstance(body, StaffBind):
+            require(not old["staff_id"], "该床位已关联账号", 409)
+    if staff:
+        require(staff.id not in assigned_staff(db), "该教职工已有床位，请使用调寝", 409)
+    if target:
+        # 学生分床、入班分床、调宿审批均使用同一房间锁和在住检查。
+        dest = rooms[body.room_id]
+        require(str(body.bed) not in (dest.staff_beds or {}), "该床位已有教职工入住", 409)
+        check_target(db, dest.id, body.bed)
+    if source and not isinstance(body, StaffBind):
+        remaining = dict(origin.staff_beds)
+        del remaining[str(body.source_bed)]
+        origin.staff_beds = remaining or None
+        # 早期导入还会把教职工床号从开放名单扣除，只释放本次腾出的那一床。
+        if origin.bed_numbers is not None and body.source_bed not in origin.bed_numbers:
+            origin.bed_numbers = sorted([*origin.bed_numbers, body.source_bed])
+    if isinstance(body, StaffBind):
+        dest = origin
+    if not isinstance(body, StaffCheckout):
+        bed = body.bed if target else body.source_bed
+        entry = {
+            "name": staff.name if staff else old["name"],
+            "staff_id": staff.id if staff else old["staff_id"],
+            "ref": uuid4().hex,
+        }
+        dest.staff_beds = {**(dest.staff_beds or {}), str(bed): entry}
+    # 教职工只占房间床位，不写学生入住、考勤、档案或请假记录。
+    detail = body.model_dump(exclude={"previous"})
+    if old:
+        detail["previous_staff"] = old["name"]
+        detail["previous_staff_id"] = old["staff_id"]
+    return save(db, user, dest if target else origin, "staff." + body.action, detail)
 
 
 def student_scope(db, user):
@@ -679,11 +795,19 @@ def overview(
     buildings, managers = [], []
     if operate:
         for r, b in rooms_for(db, user).add_entity(Building).order_by(Building.name, Room.number):
+            beds = r.student_beds()
+            slots = sorted(r.staff_slots(), key=lambda s: s["bed"])
+            staff = {str(s["bed"]): s["name"] for s in slots}
             rooms[r.id] = {
                 "id": r.id,
                 "name": f"{b.name} {r.number}",
                 "capacity": r.capacity,
-                "free": r.student_beds(),
+                "building_name": b.name,
+                "room_number": r.number,
+                "staff_beds": staff,
+                "staff_slots": slots,
+                "reserved": [n for n in range(1, r.capacity + 1) if n not in beds and str(n) not in staff],
+                "free": beds,
             }
         for s in active.values():
             rooms[s.room_id]["free"].remove(s.bed)

@@ -29,7 +29,7 @@ export function workspace(api, notify) {
   let revision = 0, nightRevision = 0, exportRevision = 0
   const results = ['present', 'on_leave']
   return {
-    data: null, busy: false, saving: false, error: false, tab: 'residents', search: '', room: 0,
+    data: null, busy: false, saving: false, loadingStaff: false, error: false, tab: 'residents', search: '', room: 0,
     checking: {}, detailStatus: '', dialog: null, fields: [], form: {}, limit: 40,
     detailClass: '', detailRoom: null, openRoomId: null,
     night: null,
@@ -175,13 +175,24 @@ export function workspace(api, notify) {
       const matches = this.rows
       const rooms = new Map()
       const floors = new Map()
-      for (const s of matches) {
-        if (rooms.has(s.room_id)) continue
-        const { building, number } = roomAddress(s)
+      const addRoom = (id, building, number, staffCount = 0) => {
+        if (rooms.has(id)) return
         if (!floors.has(building)) floors.set(building, { name: building, rooms: [], total: 0 })
-        const room = { id: s.room_id, building, number, total: 0, unchecked: 0, leave: 0, abnormal: 0 }
-        rooms.set(s.room_id, room)
+        const room = { id, building, number, staffCount, total: 0, unchecked: 0, leave: 0, abnormal: 0 }
+        rooms.set(id, room)
         floors.get(building).rooms.push(room)
+      }
+      const q = this.search.trim()
+      const matchedRooms = new Set(matches.map(s => s.room_id))
+      for (const r of this.data.rooms) {
+        if (!r.room_number || (this.room && this.room !== r.id)) continue
+        const staff = Object.values(r.staff_beds || {})
+        if (q && !matchedRooms.has(r.id) && ![r.name, ...staff].some(v => v.includes(q))) continue
+        addRoom(r.id, r.building_name, r.room_number, staff.length)
+      }
+      for (const s of matches) {
+        const { building, number } = roomAddress(s)
+        addRoom(s.room_id, building, number)
       }
       for (const s of this.data.students) {
         const room = rooms.get(s.room_id)
@@ -202,14 +213,27 @@ export function workspace(api, notify) {
     get roomDetail() {
       if (!this.roomView || this.openRoomId == null) return null
       const students = this.data.students.filter(s => s.stay_id && s.room_id === this.openRoomId)
-      if (!students.length) return null
-      const { building, number } = roomAddress(students[0])
+      const room = this.data.rooms.find(r => r.id === this.openRoomId && r.room_number)
+      if (!students.length && !room) return null
+      const { building, number } = roomAddress(room || students[0])
       const matches = this.search.trim() ? new Set(this.rows.map(s => s.id)) : null
       const members = this.itemsFor(students).map(item => ({
         ...item, bed: roomAddress(item.row).bed, match: !!matches?.has(item.row.id),
       })).sort((a, b) => a.bed - b.bed)
       const unchecked = members.filter(m => !m.row.marks[this.shift]).length
-      return { title: building + ' · ' + number + ' 宿舍', members, unchecked, day: this.data.day }
+      // 只有管理范围内的完整房间目录才展示非学生床位，班主任不能据本班名单推算空床。
+      const beds = [...members]
+      if (room) {
+        for (let bed = 1; bed <= room.capacity; bed++) {
+          if (members.some(m => m.bed === bed)) continue
+          const staff = room.staff_beds?.[bed]
+          const name = staff || (room.free.includes(bed) ? '空床' : '预留床位')
+          beds.push({ bed, row: { name }, nonStudent: true, actions: [], badge: staff ? '教职工 · 免查' : '',
+            match: !!(staff && this.search.trim() && staff.includes(this.search.trim())) })
+        }
+        beds.sort((a, b) => a.bed - b.bed)
+      }
+      return { title: building + ' · ' + number + ' 宿舍', members, beds, unchecked, day: this.data.day }
     },
     get remaining() {
       if (!this.data?.operate || this.tab !== 'manage' || this.data.day !== this.data.today ||
@@ -305,7 +329,11 @@ export function workspace(api, notify) {
           if ((d.setup || d.head) && this.tab === 'directory') actions.push('move')
         } else if (this.tab === 'rooms') {
           subtitle = '共 ' + row.capacity + ' 床 · 空余 ' + row.free.length + ' 床'
-          detail = row.free.length ? '可用床号  ' + row.free.join('、') : (row.capacity ? '已住满' : '未开放学生床位')
+          const reserved = row.reserved || []
+          const staff = Object.entries(row.staff_beds || {}).map(([bed, name]) => bed + '床 ' + name)
+          detail = row.free.length ? '可用床号  ' + row.free.join('、') : (reserved.length || staff.length ? '暂无可分配床位' : '已住满')
+          if (staff.length && !row.staff_slots) detail += ' · 教职工（免查）' + staff.join('、')
+          if (reserved.length) detail += ' · 预留床号  ' + reserved.join('、')
           if (d.operate) actions.push('hygiene')
         } else if (this.tab === 'history') {
           detail = row.start.slice(0, 10) + ' 至 ' + (row.end?.slice(0, 10) || '今')
@@ -377,6 +405,44 @@ export function workspace(api, notify) {
         }
       }
     },
+    async openStaff(action, room, slot) {
+      const data = this.data
+      if (!data?.operate || this.tab !== 'rooms' || this.loadingStaff || this.saving || this.dialog) return
+      const titles = { assign: '教职工分床', bind: '关联教职工账号', move: '教职工调寝', checkout: '教职工退宿' }
+      const form = { action }
+      const fields = []
+      const pick = (key, label, options) => fields.push({ key, label, type: 'select', options })
+      const available = data.rooms.filter(r => r.free.length)
+      const needsBed = action === 'assign' || action === 'move'
+      if (needsBed && !available.length) return notify('暂无可分配的空床')
+      if (slot) {
+        Object.assign(form, { source_room_id: room.id, source_bed: slot.bed, previous: slot.ref })
+      }
+      if (action === 'assign' || action === 'bind') {
+        this.loadingStaff = true
+        try {
+          const staff = await api.get('/dormitory/staff-options')
+          if (this.data !== data || this.tab !== 'rooms' || this.dialog) return
+          if (!staff.length) return notify('暂无未分床的在职教职工')
+          const names = staff.map(s => s.name + ' · ' + s.role)
+          pick('staff_id', '教职工', staff.map((s, i) => option(s.id, names[i] +
+            (names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? '' : ' · 编号 ' + s.id))))
+        } catch { return }
+        finally { this.loadingStaff = false }
+      }
+      if (needsBed) {
+        pick('room_id', '目标房间', available.map(r => option(r.id, r.name + ' · 空 ' + r.free.length + ' 床')))
+        pick('bed', '床位', [])
+      }
+      const location = slot ? room.name + ' · ' + slot.bed + '床 · ' + slot.name + '。' : ''
+      const note = { checkout: '确认退宿后，原床位将立即开放分配。', bind: '请核对本人身份，关联后保留原床位。',
+        assign: '教职工不参与午查和晚查。已在名单中的人员请在原床位关联账号。', move: '调寝后原床位将自动释放，教职工仍免查。' }
+      this.dialog = { action: 'staff', title: titles[action], context: location + note[action],
+        method: 'post', path: '/dormitory/staff-beds' }
+      this.fields = fields
+      this.form = form
+      if (action === 'assign' && room?.free.length) this.set('room_id', room.id)
+    },
     open(action, row = {}) {
       const d = this.data
       if (['building', 'manager', 'room'].includes(action) && !d.setup) return
@@ -410,7 +476,7 @@ export function workspace(api, notify) {
         path = 'rooms'
         pick('building_id', '楼栋', d.buildings)
         add('number', '房间号')
-        add('capacity', '床位数（1 至 50）', 'number')
+        form.capacity = 4
       } else if (['move', 'checkout', 'transfer'].includes(action)) {
         path = 'moves'
         form = { student_id: row.id, stay_id: row.stay_id }
@@ -445,6 +511,7 @@ export function workspace(api, notify) {
       }
       this.dialog = { action, title: action === 'move' && row.stay_id ? '调寝' : verbs[action] || labels[action],
         context: [row.name, row.location, row.day, checkKinds.includes(row.kind) && labels[row.kind], row.applicant, row.note,
+          action === 'room' && '每间 4 个床位，床号为 1 至 4',
           action === 'transfer' && '德育主任批准后自动换床',
           row.kind === 'transfer' && action === 'approved' && '批准后立即换床'].filter(Boolean).join(' · '), path: '/dormitory/' + path, method }
       this.form = form
@@ -468,7 +535,9 @@ export function workspace(api, notify) {
         const result = await api[method](path, this.form)
         this.dialog = null
         const saved = { transfer: '已提交德育主任审批，原床位保留', explain: '请假理由已汇总' }
-        notify(action === 'batch' ? '已登记 ' + result.count + ' 人' : saved[action] || '已保存')
+        const staffSaved = { assign: '教职工已分床', bind: '已关联教职工账号', move: '调寝成功，原床位已释放', checkout: '退宿成功，床位已释放' }
+        if (action === 'staff') notify(staffSaved[this.form.action])
+        else notify(action === 'batch' ? '已登记 ' + result.count + ' 人' : saved[action] || '已保存')
         if (['leave', 'discipline', 'hygiene', 'transfer'].includes(action)) this.select('records')
         await this.load(this.data.day)
       } catch { /* 两端已有统一错误提示，保留表单供修正 */ }

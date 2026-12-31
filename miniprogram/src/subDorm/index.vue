@@ -9,31 +9,39 @@
           <text class="blue">{{ d.day }} ▾</text>
         </picker>
       </view>
-      <button v-if="!d.family" class="export" :disabled="vm.exportDisabled" :loading="vm.exporting && !vm.report"
-        @click="vm.previewReport(renderReport)">导出出勤表</button>
+      <view v-if="!d.family" class="shift-tools">
+        <view class="shift-options">
+          <button v-for="s in vm.shifts" :key="s.id" :class="{primary:vm.shift===s.id}"
+            :disabled="vm.shiftDisabled" @click="vm.selectShift(s.id)">{{ s.name }}</button>
+        </view>
+        <button class="export" :disabled="vm.exportDisabled" :loading="vm.exporting && !vm.report"
+          @click="vm.previewReport(renderReport)">导出{{ vm.shiftLabel }}出勤表</button>
+      </view>
       <text v-if="d.family && d.request" class="note">住宿请假仅用于查寝登记，课程请假仍按原流程办理。</text>
       <scroll-view scroll-x class="tabs" :show-scrollbar="false">
         <text v-for="t in vm.tabs" :key="t.id" class="tab" :class="{active:vm.tab===t.id}" @click="vm.select(t.id)">{{ t.name }}</text>
       </scroll-view>
       <view v-if="vm.tab !== 'rooms' && !d.family" class="filters">
         <input v-model="vm.search" placeholder="姓名、班级或宿舍" class="search" />
-        <picker v-if="d.rooms.length && vm.tab !== 'directory'" :range="vm.roomOptions" range-key="name" @change="vm.room = vm.roomOptions[$event.detail.value].id">
+        <picker v-if="d.rooms.length && vm.tab !== 'directory'" class="room-picker" :range="vm.roomOptions" range-key="name" @change="vm.room = vm.roomOptions[$event.detail.value].id">
           <text class="blue">{{ vm.roomTitle }} ▾</text>
         </picker>
       </view>
       <view v-if="(vm.tab==='residents' || vm.tab==='manage') && !d.family">
         <view class="summary-links">
-          <text class="name">晚查</text>
+          <text class="name">{{ vm.shiftLabel }}</text>
           <button v-for="group in vm.progressItems" :key="group.id" @click="vm.showDetail(group.id)">
             {{ group.name }} {{ group.count }} ›
           </button>
         </view>
         <button v-if="vm.remaining.length" @click="vm.open('batch')">本寝其余正常（{{ vm.remaining.length }} 人）</button>
       </view>
-      <text v-if="vm.tab==='reasons'" class="note">当日晚查请假 {{ vm.rows.length }} 人，待补理由 {{ vm.missingReasons }} 人。理由随出勤表导出。</text>
+      <text v-if="vm.tab==='reasons'" class="note">当日{{ vm.shiftLabel }}请假 {{ vm.rows.length }} 人，待补理由 {{ vm.missingReasons }} 人。理由随出勤表导出。</text>
       <text v-if="vm.tab==='records'" class="note">{{ d.family ? '本月申请及未结事项' : '当日查寝、本月异常和其他事项，含跨月未结记录' }}</text>
       <text v-if="vm.tab==='residents' && !d.family && d.day!==d.today" class="note">当前名单仅显示所选日期的查寝结果，往期入住请看入住历史。</text>
-      <view v-if="vm.tab === 'rooms' && d.setup" class="card">
+      <view v-if="vm.tab === 'rooms' && d.operate" class="card">
+        <button class="primary" :loading="vm.loadingStaff" @click="vm.openStaff('assign')">教职工分床</button>
+        <template v-if="d.setup">
         <view class="actions">
           <button @click="vm.open('building')">新增楼栋</button>
           <button :disabled="!d.buildings.length" @click="vm.open('room')">新增房间</button>
@@ -41,20 +49,23 @@
         <view class="heading" v-for="b in vm.buildings" :key="b.id">
           <text>{{ b.name }} · {{ b.manager }}</text><text class="blue" @click="vm.open('manager',b)">分配宿管</text>
         </view>
+        </template>
       </view>
       <view v-for="floor in floors" :key="floor.name" class="floor">
         <view class="row">
           <text class="name">{{ floor.name }}</text>
-          <text class="badge">在住 {{ floor.rooms.length }} 间 · {{ floor.total }} 人</text>
+          <text class="badge">{{ floor.rooms.length }} 间 · 学生 {{ floor.total }} 人</text>
         </view>
         <view class="room-grid">
           <button v-for="room in floor.rooms" :key="room.id" class="room-tile" @click="vm.openRoomId = room.id">
             <view class="row name"><text>{{ room.number }} 宿舍</text><text class="badge">›</text></view>
             <view class="row badge">
-              <text>{{ room.total }} 人</text>
-              <text v-if="room.unchecked" class="blue">未查 {{ room.unchecked }}</text>
+              <text>学生 {{ room.total }} 人</text>
+              <text v-if="!room.total">{{ room.staffCount ? '免查' : '空房' }}</text>
+              <text v-else-if="room.unchecked" class="blue">未查 {{ room.unchecked }}</text>
               <text v-else class="complete">已查完</text>
             </view>
+            <view v-if="room.staffCount" class="badge">教职工 {{ room.staffCount }} 人 · 免查</view>
             <view v-if="room.leave || room.abnormal" class="row badge warn">
               <text v-if="room.leave">请假 {{ room.leave }}</text>
               <text v-if="room.abnormal">异常 {{ room.abnormal }}</text>
@@ -73,11 +84,22 @@
         </view>
         <text v-if="item.detail" class="detail">{{ item.detail }}</text>
         <view v-if="item.actions.length" class="actions">
+          <button v-if="vm.tab === 'rooms' && d.operate && item.row.free.length" @click="vm.openStaff('assign',item.row)">教职工分床</button>
           <button v-for="a in item.actions" :key="a.id" :class="{danger:a.id==='checkout'}"
             @click="vm.open(a.id, item.row)">{{ a.name }}</button>
         </view>
+        <template v-if="vm.tab === 'rooms' && d.operate">
+          <view v-for="slot in item.row.staff_slots" :key="slot.bed" class="staff-slot">
+            <view class="row"><text class="name">{{ slot.bed }}床　{{ slot.name }}</text><text class="badge">教职工免查</text></view>
+            <view class="actions">
+              <button v-if="!slot.staff_id" @click="vm.openStaff('bind',item.row,slot)">关联账号</button>
+              <button @click="vm.openStaff('move',item.row,slot)">调寝</button>
+              <button class="danger" @click="vm.openStaff('checkout',item.row,slot)">退宿</button>
+            </view>
+          </view>
+        </template>
       </view>
-      <view v-if="!vm.rows.length" class="empty">
+      <view v-if="!vm.rows.length && !floors.length" class="empty">
         <text>{{ vm.tab === 'residents' ? '暂无符合条件的住宿学生' : '暂无记录' }}</text>
         <button v-if="vm.emptyRosterAction" @click="vm.select(vm.emptyRosterAction.id)">{{ vm.emptyRosterAction.name }}</button>
       </view>
@@ -118,22 +140,22 @@
           <text class="title">{{ roomDetail.title }}</text>
           <button @click="vm.openRoomId = null">关闭</button>
         </view>
-        <text class="note">{{ roomDetail.day }} 晚查 · {{ roomDetail.members.length }} 人 · {{ roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}</text>
+        <text class="note">{{ roomDetail.day }} {{ vm.shiftLabel }} · 学生 {{ roomDetail.members.length }} 人 · {{ !roomDetail.members.length ? '无需查寝' : roomDetail.unchecked ? '未查 ' + roomDetail.unchecked + ' 人' : '已查完' }}</text>
         <scroll-view scroll-y class="room-members" :key="vm.openRoomId">
-          <view v-for="item in roomDetail.members" :key="item.row.stay_id" class="roster-row" :class="{match:item.match}">
+          <view v-for="item in roomDetail.beds" :key="item.bed" class="roster-row" :class="{match:item.match}">
             <view class="row">
               <text class="name">{{ item.bed }} 床　{{ item.row.name }}</text>
-              <button class="night-link" @click="vm.showNight(item.row)">就寝历史 ›</button>
+              <button v-if="!item.nonStudent" class="night-link" @click="vm.showNight(item.row)">就寝历史 ›</button>
             </view>
             <view class="row">
-              <text class="badge">{{ item.row.classes || '未填班级' }}</text>
-              <text v-if="!item.quick" class="badge" :class="{warn:item.warn}">{{ item.badge }}</text>
+              <text v-if="!item.nonStudent" class="badge">{{ item.row.classes || '未填班级' }}</text>
+              <text v-if="!item.quick && item.badge" class="badge" :class="{warn:item.warn}">{{ item.badge }}</text>
             </view>
             <text v-if="item.detail" class="detail">{{ item.detail }}</text>
             <view v-if="item.quick" class="actions check-buttons">
-              <button v-for="a in item.actions" :key="a.id" :class="{leave:a.id==='on_leave',marked:item.row.marks.evening===a.id, saving:vm.checking[item.row.stay_id]===a.id}"
+              <button v-for="a in item.actions" :key="a.id" :class="{leave:a.id==='on_leave',marked:item.row.marks[vm.shift]===a.id, saving:vm.checking[item.row.stay_id]===a.id}"
                 :loading="vm.checking[item.row.stay_id]===a.id" :disabled="!!vm.checking[item.row.stay_id]"
-                @click="vm.check(item.row,a.id)">{{ item.row.marks.evening===a.id ? '✓ ' : '' }}{{ a.name }}</button>
+                @click="vm.check(item.row,a.id)">{{ item.row.marks[vm.shift]===a.id ? '✓ ' : '' }}{{ a.name }}</button>
             </view>
             <view v-else-if="item.actions.length" class="actions">
               <button v-for="a in item.actions" :key="a.id" @click="vm.open(a.id,item.row)">{{ a.name }}</button>
@@ -164,7 +186,7 @@
             </view>
             <text class="note">{{ s.location }}</text>
             <view class="row">
-              <text class="blue">晚查 · {{ s.evening }}</text>
+              <text class="blue">{{ vm.shiftLabel }} · {{ s.statusLabel }}</text>
               <button class="night-link" @click="vm.showNight(s)">就寝历史 ›</button>
             </view>
           </view>
@@ -175,7 +197,7 @@
     <view v-if="night" class="mask night-mask" @click="vm.showNight()">
       <view class="panel roster" @click.stop>
         <view class="row">
-          <text class="title">{{ night.name }} · 就寝历史</text>
+          <text class="title">{{ night.name }} · {{ vm.shiftLabel }}历史</text>
           <button @click="vm.showNight()">关闭</button>
         </view>
         <view class="summary-links">
@@ -191,11 +213,11 @@
             <view class="roster-choice">{{ night.end }} ▾</view>
           </picker>
         </view>
-        <view v-if="night.busy" class="empty">正在加载晚查记录…</view>
+        <view v-if="night.busy" class="empty">正在加载{{ vm.shiftLabel }}记录…</view>
         <button v-else-if="night.error" @click="vm.loadNights(night.start,night.end,night.days)">加载失败，点击重试</button>
         <template v-else-if="night.rows.length">
           <view class="note night-totals"><text v-for="total in night.totals" :key="total">{{ total }}</text></view>
-          <view class="night-line note"><text>日期</text><text>当晚宿舍 / 床号</text><text>晚查</text></view>
+          <view class="night-line note"><text>日期</text><text>宿舍 / 床号</text><text>{{ vm.shiftLabel }}</text></view>
           <scroll-view scroll-y class="night-list">
             <view v-for="r in night.rows" :key="r.index" class="night-line roster-row">
               <text>{{ r.day }}</text><text>{{ r.location }}</text>
@@ -224,7 +246,7 @@
         </view>
         <view class="actions">
           <button @click="cancel">取消</button>
-          <button class="primary" :loading="vm.saving" @click="vm.save()">确认{{ vm.dialog.title }}</button>
+          <button :class="vm.form.action === 'checkout' ? 'danger' : 'primary'" :loading="vm.saving" @click="vm.save()">确认{{ vm.dialog.title }}</button>
         </view>
       </view>
     </view>
@@ -327,8 +349,12 @@ onPullDownRefresh(async () => { await vm.load(d.value?.day); uni.stopPullDownRef
 .tabs { white-space: nowrap; margin-bottom: 24rpx; border-bottom: 1rpx solid var(--mp-line); }
 .tab { display: inline-block; padding: 22rpx 0; margin-right: 34rpx; }
 .active { font-weight: 600; border-bottom: 5rpx solid var(--mp-primary); }
-.filters { margin: 20rpx 0; }
-.search { background: white; border-radius: 12rpx; padding: 16rpx 20rpx; flex: 1; min-width: 100rpx; }
+.filters { margin: 20rpx 0; flex-wrap: wrap; }
+.search {
+  flex: 1 1 350rpx; min-width: 0; height: 88rpx; min-height: 44px;
+  padding: 0 20rpx; font-size: 28rpx; background: white; border-radius: 12rpx;
+}
+.page .filters > .room-picker { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
 .card { background: white; border-radius: 18rpx; padding: 26rpx; margin: 18rpx 0; overflow-wrap: anywhere; }
 .floor { margin-top: 36rpx; }
 .room-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16rpx; margin-top: 18rpx; }
@@ -346,6 +372,8 @@ button.room-tile { display: flex; flex-direction: column; gap: 16rpx; padding: 2
 .note,.detail { display: block; margin-top: 12rpx; line-height: 1.6; color: var(--mp-muted); font-size: 25rpx; }
 .detail { color: var(--mp-body); }
 .actions { flex-wrap: wrap; margin-top: 24rpx; }
+.staff-slot { margin-top: 22rpx; padding-top: 22rpx; border-top: 1rpx solid var(--mp-line); }
+.staff-slot .actions { margin-top: 12rpx; }
 button { color: var(--mp-primary); background: #eff5ff; padding: 0 22rpx; font-size: 26rpx; line-height: 72rpx; margin: 0; }
 button::after { border: none; }
 .check-buttons button { flex: 1; font-weight: 600; line-height: 84rpx; }
@@ -355,7 +383,11 @@ button::after { border: none; }
 .check-buttons button.marked { background: #087a52; color: white; }
 .check-buttons .leave.marked { background: #aa5706; }
 .primary { background: var(--mp-primary); color: white; }
-.export { margin-bottom: 12rpx; font-weight: 600; }
+.shift-tools { display: flex; align-items: center; gap: 16rpx; flex-wrap: wrap; margin-bottom: 12rpx; }
+.shift-options { display: flex; flex: 1 1 280rpx; background: #eff5ff; border-radius: 12rpx; }
+.shift-options button { flex: 1; }
+.shift-tools button { font-weight: 600; line-height: max(80rpx, 44px); white-space: nowrap; }
+.export { flex: 1 1 260rpx; }
 .attendance-canvas { position: fixed; top: 0; left: -10px; width: 1px; height: 1px; pointer-events: none; }
 .report-view { max-height: 48vh; margin-top: 24rpx; }
 .report-image { display: block; width: 100%; }
